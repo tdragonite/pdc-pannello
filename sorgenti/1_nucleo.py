@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.27.1"
+VERSIONE = "0.27.2"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -1211,8 +1211,8 @@ class ServizioST(Raccoglitore):
         self.app.db.salva(rec, ts)
         self.offline = 0 if stato == "ONLINE" else self.offline + 1
         if self.offline >= 2:
-            self.app.eventi.apri("st_pdc_offline", "SmartThings dice che la pompa di calore e' OFFLINE "
-                                 "(wifi, router o modulo di comunicazione).", "errore")
+            self.app.eventi.apri("st_pdc_offline", "SmartThings non raggiunge la pompa di calore "
+                                 "(Wi-Fi, router o modulo di comunicazione).", "errore")
         elif self.offline == 0:
             self.app.eventi.chiudi("st_pdc_offline")
 

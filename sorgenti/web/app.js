@@ -438,9 +438,13 @@ function tooltipCurva(e) {
   tip.style.transform = y < 56 ? 'translate(-50%,0)' : '';
 }
 
+const TIT_AVVISI = {st_pdc_offline: 'Pompa di calore offline', nt_webhook: 'Webhook Netatmo non attivi', st_pat: 'Token SmartThings in scadenza',
+  st_ciclo_formato: 'Dati del ciclo in un formato nuovo', boost_ripristino: 'Boost non ripristinato', pannello_script: 'Errore nei controlli automatici'};
 function avvisi() {
-  html('avvisi', (S.dati.eventi || []).map(e =>
-    `<div class="avviso ${e.livello === 'errore' ? '' : 'warn'}"><span>${e.livello === 'errore' ? '⛔' : '⚠️'}</span><div>${esc(e.testo)}<small>dalle ${hhmm(e.ts)}</small></div></div>`).join(''));
+  html('avvisi', (S.dati.eventi || []).map(e => {
+    const t = TIT_AVVISI[e.codice];   // senza titolo noto, il testo intero fa da titolo
+    return `<div class="av2 ${e.livello === 'errore' ? '' : 'warn'}"><i>!</i><div class="t"><b>${esc(t || e.testo)}</b>${t ? `<small>${esc(e.testo)}</small>` : ''}</div><small class="o">dalle ${hhmm(e.ts)}</small></div>`;
+  }).join(''));
 }
 
 function stato() {
@@ -1137,6 +1141,9 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.27.2', quando: '9 dicembre 2026', titolo: 'Avvisi più leggibili', righe: [
+    ['m', 'Avvisi della Dashboard', 'Ogni avviso ha un titolo corto in grassetto (per esempio «Pompa di calore offline»), la spiegazione in grigio sotto e l’ora a destra. Barretta colorata, icona col «!» e sfondo rosso o giallo più marcati ma meno «urlati» di prima. Testi in italiano corretto.'],
+  ]},
   {v: '0.27.1', quando: '26 novembre 2026', titolo: 'Registro più chiaro', righe: [
     ['m', 'Backup più piccoli, anche nel cloud', 'Il backup notturno è un solo pacchetto .tar.xz (database, impostazioni, plugin e loghi), grande circa un decimo del database. Si può indicare un bucket (con rclone): il pacchetto va lì, il primo del mese anche in «mensili», e la copia sul disco si cancella; se non riesce resta e si riprova. Registro e pagina Registro dicono dove è finito o perché non è riuscito. Anche le copie fatte prima di un reset o di un ripristino sono compresse. Le copie .db di prima non si ripristinano più da qui (28 novembre).'],
     ['s', 'Finto «Riposo» nella barra', 'Quando la pompa passava dall’acqua calda al riscaldamento, il pannello poteva scartare un dato buono del compressore e mostrare 5 minuti di riposo mai avvenuti. Corretto anche nei giorni passati (28 novembre).'],

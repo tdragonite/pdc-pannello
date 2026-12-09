@@ -60,6 +60,12 @@ main{min-width:0;padding:22px 26px 40px}
   background:rgba(var(--c),.09);border:1px solid rgba(var(--c),.3)}
 .avviso.warn{--c:var(--c-en)}
 .avviso small{display:block;color:var(--mut)}
+.av2{--c:var(--c-bad);display:flex;align-items:center;gap:12px;padding:12px 14px;margin-bottom:10px;border-radius:12px;background:rgba(var(--c),.16);border:1px solid rgba(var(--c),.4);border-left:5px solid rgb(var(--c))}
+.av2.warn{--c:var(--c-en)}
+.av2>i{flex:none;width:24px;height:24px;border-radius:50%;background:rgb(var(--c));color:#1a0f12;font:800 14px/24px system-ui;text-align:center}
+.av2 .t{display:flex;flex-direction:column;min-width:0}.av2 b{font-size:16px;font-weight:700}.av2 .t small{color:var(--mut);font-size:13px}
+.av2 .o{margin-left:auto;white-space:nowrap;color:var(--mut);font-size:13px}
+@media (max-width:513px){.av2{flex-wrap:wrap}.av2 .o{margin-left:36px;width:100%}}
 
 /* ---------- schede ---------- */
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px;margin-bottom:16px}

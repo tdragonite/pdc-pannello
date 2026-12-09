@@ -593,7 +593,7 @@ def _boost_vigila(app):
             if not ok and int(b.get("tentativi", 0)) >= 30:
                 _boost_scrivi(app, None)          # dopo troppi tentativi si rinuncia (resta il registro dei comandi)
                 log.error("boost: ripristino abbandonato dopo 30 tentativi: modo e setpoint di prima NON rimessi")
-                app.eventi.apri("boost_ripristino", f"Il boost e' finito ma non sono riuscito a rimettere i valori di prima (modo «{b.get('modo_prima')}», "
+                app.eventi.apri("boost_ripristino", f"Il boost è finito ma non sono riuscito a rimettere i valori di prima (modo «{b.get('modo_prima')}», "
                                 f"setpoint {b.get('sp_prima')} °C) dopo 30 tentativi: la pompa potrebbe essere rimasta in «Forzato». "
                                 "Controlla e rimettili da Controlli.", "errore")
             if _boost_thread_finito(app):

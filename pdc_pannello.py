@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.27.1"
+VERSIONE = "0.27.2"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -1211,8 +1211,8 @@ class ServizioST(Raccoglitore):
         self.app.db.salva(rec, ts)
         self.offline = 0 if stato == "ONLINE" else self.offline + 1
         if self.offline >= 2:
-            self.app.eventi.apri("st_pdc_offline", "SmartThings dice che la pompa di calore e' OFFLINE "
-                                 "(wifi, router o modulo di comunicazione).", "errore")
+            self.app.eventi.apri("st_pdc_offline", "SmartThings non raggiunge la pompa di calore "
+                                 "(Wi-Fi, router o modulo di comunicazione).", "errore")
         elif self.offline == 0:
             self.app.eventi.chiudi("st_pdc_offline")
 
@@ -1729,6 +1729,12 @@ main{min-width:0;padding:22px 26px 40px}
   background:rgba(var(--c),.09);border:1px solid rgba(var(--c),.3)}
 .avviso.warn{--c:var(--c-en)}
 .avviso small{display:block;color:var(--mut)}
+.av2{--c:var(--c-bad);display:flex;align-items:center;gap:12px;padding:12px 14px;margin-bottom:10px;border-radius:12px;background:rgba(var(--c),.16);border:1px solid rgba(var(--c),.4);border-left:5px solid rgb(var(--c))}
+.av2.warn{--c:var(--c-en)}
+.av2>i{flex:none;width:24px;height:24px;border-radius:50%;background:rgb(var(--c));color:#1a0f12;font:800 14px/24px system-ui;text-align:center}
+.av2 .t{display:flex;flex-direction:column;min-width:0}.av2 b{font-size:16px;font-weight:700}.av2 .t small{color:var(--mut);font-size:13px}
+.av2 .o{margin-left:auto;white-space:nowrap;color:var(--mut);font-size:13px}
+@media (max-width:513px){.av2{flex-wrap:wrap}.av2 .o{margin-left:36px;width:100%}}
 
 /* ---------- schede ---------- */
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:14px;margin-bottom:16px}
@@ -2653,9 +2659,13 @@ function tooltipCurva(e) {
   tip.style.transform = y < 56 ? 'translate(-50%,0)' : '';
 }
 
+const TIT_AVVISI = {st_pdc_offline: 'Pompa di calore offline', nt_webhook: 'Webhook Netatmo non attivi', st_pat: 'Token SmartThings in scadenza',
+  st_ciclo_formato: 'Dati del ciclo in un formato nuovo', boost_ripristino: 'Boost non ripristinato', pannello_script: 'Errore nei controlli automatici'};
 function avvisi() {
-  html('avvisi', (S.dati.eventi || []).map(e =>
-    `<div class="avviso ${e.livello === 'errore' ? '' : 'warn'}"><span>${e.livello === 'errore' ? '⛔' : '⚠️'}</span><div>${esc(e.testo)}<small>dalle ${hhmm(e.ts)}</small></div></div>`).join(''));
+  html('avvisi', (S.dati.eventi || []).map(e => {
+    const t = TIT_AVVISI[e.codice];   // senza titolo noto, il testo intero fa da titolo
+    return `<div class="av2 ${e.livello === 'errore' ? '' : 'warn'}"><i>!</i><div class="t"><b>${esc(t || e.testo)}</b>${t ? `<small>${esc(e.testo)}</small>` : ''}</div><small class="o">dalle ${hhmm(e.ts)}</small></div>`;
+  }).join(''));
 }
 
 function stato() {
@@ -3352,6 +3362,9 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.27.2', quando: '9 dicembre 2026', titolo: 'Avvisi più leggibili', righe: [
+    ['m', 'Avvisi della Dashboard', 'Ogni avviso ha un titolo corto in grassetto (per esempio «Pompa di calore offline»), la spiegazione in grigio sotto e l’ora a destra. Barretta colorata, icona col «!» e sfondo rosso o giallo più marcati ma meno «urlati» di prima. Testi in italiano corretto.'],
+  ]},
   {v: '0.27.1', quando: '26 novembre 2026', titolo: 'Registro più chiaro', righe: [
     ['m', 'Backup più piccoli, anche nel cloud', 'Il backup notturno è un solo pacchetto .tar.xz (database, impostazioni, plugin e loghi), grande circa un decimo del database. Si può indicare un bucket (con rclone): il pacchetto va lì, il primo del mese anche in «mensili», e la copia sul disco si cancella; se non riesce resta e si riprova. Registro e pagina Registro dicono dove è finito o perché non è riuscito. Anche le copie fatte prima di un reset o di un ripristino sono compresse. Le copie .db di prima non si ripristinano più da qui (28 novembre).'],
     ['s', 'Finto «Riposo» nella barra', 'Quando la pompa passava dall’acqua calda al riscaldamento, il pannello poteva scartare un dato buono del compressore e mostrare 5 minuti di riposo mai avvenuti. Corretto anche nei giorni passati (28 novembre).'],
@@ -10517,7 +10530,7 @@ def _boost_vigila(app):
             if not ok and int(b.get("tentativi", 0)) >= 30:
                 _boost_scrivi(app, None)          # dopo troppi tentativi si rinuncia (resta il registro dei comandi)
                 log.error("boost: ripristino abbandonato dopo 30 tentativi: modo e setpoint di prima NON rimessi")
-                app.eventi.apri("boost_ripristino", f"Il boost e' finito ma non sono riuscito a rimettere i valori di prima (modo «{b.get('modo_prima')}», "
+                app.eventi.apri("boost_ripristino", f"Il boost è finito ma non sono riuscito a rimettere i valori di prima (modo «{b.get('modo_prima')}», "
                                 f"setpoint {b.get('sp_prima')} °C) dopo 30 tentativi: la pompa potrebbe essere rimasta in «Forzato». "
                                 "Controlla e rimettili da Controlli.", "errore")
             if _boost_thread_finito(app):
