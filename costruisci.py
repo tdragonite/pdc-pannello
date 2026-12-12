@@ -4,6 +4,7 @@ from pathlib import Path
 from pprint import pformat
 import json
 import py_compile
+import re
 
 AQUI = Path(__file__).resolve().parent
 S = AQUI / "sorgenti"
@@ -12,6 +13,9 @@ for f in sorted((S / "web").iterdir()):
     t = f.read_text(encoding="utf-8")
     assert "'''" not in t, f"{f.name}: contiene ''' (non incorporabile)"
     assets[f.name] = t
+# i colori delle schede (sc(...) in app.js) sono variabili CSS richiamate per nome: nel CSS sembrano inutilizzate, ma non lo sono
+for c in re.findall(r"sc\('\w', '[^']*', '(\w+)'", assets["app.js"]):
+    assert f"--{c}:" in assets["app.css"], f"app.css: manca il colore --{c}, lo usa app.js"
 blocco = "WEB_ASSETS = {\n" + "".join(f"    {n!r}: r'''{t}''',\n" for n, t in assets.items()) + "}"
 out = ""
 for i, p in enumerate(sorted(S.glob("[0-9]_*.py"))):

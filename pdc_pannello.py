@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.29.0"
+VERSIONE = "0.29.1"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -2705,10 +2705,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 WEB_ASSETS = {
-    'app.css': r''':root{
+    'app.css': r'''/* --casa --acs --est --en --amb sono usati anche da app.js come var(--${nome}): non toglierli se nel CSS non si vedono */
+:root{
   --bg:#0b0f17; --bg2:#0f1521; --card:#121a28; --card2:#172033; --linea:rgba(255,255,255,.07);
   --txt:#eef2f8; --mut:#a9b4c7; --mut2:#8491a8;
-  --casa:#ff6b57; --acs:#4da3ff; --est:#34d3b0; --en:#ffb547; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
+  --casa:#ff6b57; --acs:#4da3ff; --est:#34d3b0; --en:#ffb547; --amb:#a78bfa; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
   --c-casa:255,107,87; --c-acs:77,163,255; --c-est:52,211,176; --c-en:255,181,71; --c-bad:255,93,108; --c-ok:98,235,166;
   --r:16px; --sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);
 }
@@ -4403,6 +4404,9 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.29.1', quando: '12 dicembre 2026', titolo: 'Torna il viola', righe: [
+    ['s', 'Scheda Casa', 'Con la 0.29.0 la barra viola in alto era sparita e il grafico era diventato bianco.'],
+  ]},
   {v: '0.29.0', quando: '12 dicembre 2026', titolo: 'Pronto per l’ESP32', righe: [
     ['n', 'Fonte ESP32 completata', 'Legge anche numero di serie, versioni software e scambiatore interno dal bus della pompa. I dati fissi già letti restano visibili dopo il cambio di fonte, con scritto da dove vengono. Manca solo la prova con l’apparecchio vero.'],
     ['m', 'Strumenti di ogni fonte', 'I comandi di diagnostica che valgono per una sola fonte stanno nella sua cartella; «pdc_strumenti.py» si costruisce insieme al pannello.'],

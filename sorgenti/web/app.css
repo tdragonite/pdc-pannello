@@ -1,7 +1,8 @@
+/* --casa --acs --est --en --amb sono usati anche da app.js come var(--${nome}): non toglierli se nel CSS non si vedono */
 :root{
   --bg:#0b0f17; --bg2:#0f1521; --card:#121a28; --card2:#172033; --linea:rgba(255,255,255,.07);
   --txt:#eef2f8; --mut:#a9b4c7; --mut2:#8491a8;
-  --casa:#ff6b57; --acs:#4da3ff; --est:#34d3b0; --en:#ffb547; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
+  --casa:#ff6b57; --acs:#4da3ff; --est:#34d3b0; --en:#ffb547; --amb:#a78bfa; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
   --c-casa:255,107,87; --c-acs:77,163,255; --c-est:52,211,176; --c-en:255,181,71; --c-bad:255,93,108; --c-ok:98,235,166;
   --r:16px; --sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);
 }

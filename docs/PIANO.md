@@ -6,6 +6,7 @@ Obiettivo: un pannello in italiano, a tema scuro e comodo da iPhone, ispirato a 
 
 ## Come si lavora
 - Si modificano i file in `sorgenti/`, poi `python3 costruisci.py`.
+- **Colori del CSS**: `--casa`, `--acs`, `--est`, `--en`, `--amb` (il viola della scheda Casa) li richiama `app.js` per nome, quindi nel CSS sembrano inutilizzati. Non vanno tolti; se ne manca uno `costruisci.py` si ferma.
 - **Versione**: `VERSIONE` in `sorgenti/1_nucleo.py`; Changelog e riquadro «In breve» (`CL_BREVE`) si aggiornano insieme.
 - **Controlli prima di consegnare**: lettura del codice cambiato; compilazione Python/JS/CSS; codice morto o duplicato; sicurezza (login, «da casa», XSS, SQL, percorsi dei file, segreti nei log); efficienza; stabilità (errori inghiottiti, timeout, thread, valori mancanti, ora legale, buchi nei dati, ricarica a caldo); HTML/CSS (id doppi, accessibilità); prove delle funzioni, anche degli aggiornamenti automatici della pagina; prova grafica con i dati demo su computer e telefono; documentazione, versione e Changelog coerenti; nessun segreto o dato personale in ciò che si pubblica; dire se basta la ricarica a caldo o serve il riavvio.
 - **Parti** (`#@@PARTE nome@@` nel file generato): web, impostazioni, dispositivi, controlli e plugin si aggiornano a caldo; nucleo, fonti dei dati, Telegram, manutenzione, aggiorna e comandi richiedono il riavvio (il solo numero di versione no).

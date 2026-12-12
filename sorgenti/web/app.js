@@ -1144,6 +1144,9 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.29.1', quando: '12 dicembre 2026', titolo: 'Torna il viola', righe: [
+    ['s', 'Scheda Casa', 'Con la 0.29.0 la barra viola in alto era sparita e il grafico era diventato bianco.'],
+  ]},
   {v: '0.29.0', quando: '12 dicembre 2026', titolo: 'Pronto per l’ESP32', righe: [
     ['n', 'Fonte ESP32 completata', 'Legge anche numero di serie, versioni software e scambiatore interno dal bus della pompa. I dati fissi già letti restano visibili dopo il cambio di fonte, con scritto da dove vengono. Manca solo la prova con l’apparecchio vero.'],
     ['m', 'Strumenti di ogni fonte', 'I comandi di diagnostica che valgono per una sola fonte stanno nella sua cartella; «pdc_strumenti.py» si costruisce insieme al pannello.'],
