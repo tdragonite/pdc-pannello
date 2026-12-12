@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Riunisce sorgenti/*.py e sorgenti/web/* in un unico pdc_pannello.py.  Uso:  python costruisci.py"""
+"""Riunisce sorgenti/*.py, sorgenti/fonti/*/ e sorgenti/web/* in un unico pdc_pannello.py.  Uso:  python costruisci.py"""
 from pathlib import Path
+from pprint import pformat
+import json
 import py_compile
 
 AQUI = Path(__file__).resolve().parent
@@ -18,6 +20,13 @@ for i, p in enumerate(sorted(S.glob("[0-9]_*.py"))):
     if i:   # segnalibro di parte: serve al pannello per ricaricare a caldo solo le parti che cambiano (vedi 9_aggiorna.py)
         out += f"#@@PARTE {p.stem.split('_', 1)[1]}@@\n"
     out += t if t.endswith("\n") else t + "\n"
+    if not i:   # subito dopo il nucleo: le fonti dei dati
+        for d in sorted((S / "fonti").iterdir()):
+            conf = json.loads((d / "conf.json").read_text(encoding="utf-8"))
+            out += f"#@@PARTE fonte_{d.name}@@\nFONTI[{d.name!r}] = {pformat(conf, width=120, sort_dicts=False)}\n"
+            codice = d / "fonte.py"
+            if codice.exists():
+                out += codice.read_text(encoding="utf-8")
 dest = AQUI / "pdc_pannello.py"
 dest.write_text(out, encoding="utf-8")
 py_compile.compile(str(dest), doraise=True)

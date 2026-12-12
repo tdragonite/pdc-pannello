@@ -1,0 +1,8 @@
+{
+  "nome": "ESP32",
+  "ritardata": false,
+  "sigla": "esp",
+  "attese": ["acs.temperatura", "risc.acqua", "pot.watt", "en.totale_wh", "ciclo.freq_compressore", "ciclo.mandata", "ciclo.ritorno", "ciclo.portata", "ciclo.esterna", "en.calore_wh", "risc.mandata_obiettivo"],
+  "_nota_tempi": "Da confermare coi dati veri: il programma ESP manda ogni 10 secondi i valori cambiati. Serie col dato vero: en.calore_wh = 0x4427, en.totale_wh = 0x8416, pot.watt = 0x8415, risc.mandata_obiettivo = 0x427F (da confrontare con 0x4247).",
+  "tempi": {"passo": 60, "campione": 10, "buco": 300, "intervallo": 60}
+}

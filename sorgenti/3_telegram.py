@@ -5,12 +5,6 @@
 import fnmatch
 
 TITOLI = {
-    "st_conn_rete": "Collegamento a SmartThings (internet)",
-    "st_conn_auth": "Accesso a SmartThings (token)",
-    "st_conn_pagamento": "Servizio SmartThings (piano a pagamento?)",
-    "st_conn_limite": "Limite di richieste SmartThings",
-    "st_conn_server": "Server SmartThings",
-    "st_conn_richiesta": "Richiesta a SmartThings",
     "nt_conn_rete": "Collegamento a Netatmo (internet)",
     "nt_conn_auth": "Accesso a Netatmo (token)",
     "nt_conn_pagamento": "Servizio Netatmo",
@@ -18,14 +12,9 @@ TITOLI = {
     "nt_conn_server": "Server Netatmo",
     "nt_conn_richiesta": "Richiesta a Netatmo",
     "nt_webhook": "Webhook Netatmo",
-    "st_config": "Configurazione SmartThings",
     "nt_config": "Configurazione Netatmo",
-    "st_script": "Script (lettura SmartThings)",
     "nt_script": "Script (lettura Netatmo)",
     "pannello_script": "Controlli automatici del pannello",
-    "st_pat": "Token personale SmartThings",
-    "st_pdc_offline": "Pompa di calore offline",
-    "st_ciclo_formato": "Formato dei dati ciclo",
     "nessun_dato": "Dati dalla PdC",
     "pdc_ferma_con_richiesta": "Pompa ferma con richiesta di calore",
     "casa_fredda": "Temperatura in casa",
@@ -40,6 +29,7 @@ TITOLI = {
     "sbrinamento_inizio": "Sbrinamento iniziato",
     "sbrinamento_fine": "Sbrinamento finito",
     "finestre_chiudi": "Puoi chiudere le finestre",   # VENT
+    **{c: n for f in FONTI.values() for c, n in f.get("avvisi", {}).items()},     # gli avvisi delle fonti
 }
 
 MESSAGGI_DEFAULT = {
@@ -64,7 +54,7 @@ MESSAGGI_DEFAULT = {
 
 ALLARMI_DEFAULT = {
     "_nota": "Ogni allarme si spegne con \"attivo\": false. I minuti sono 'da quanto tempo la condizione deve durare'. "
-             "Per spegnere anche gli allarmi di collegamento aggiungi una voce col codice (o con * : \"st_conn_*\"): "
+             "Per spegnere anche gli allarmi di collegamento aggiungi una voce col codice (o con * : \"nt_conn_*\"): "
              "{\"attivo\": false}. Gli allarmi compaiono sempre anche nel pannello; qui decidi solo cosa va su Telegram.",
     "nessun_dato": {"attivo": True, "minuti": 20},
     "pdc_ferma_con_richiesta": {"attivo": True, "minuti": 60},
@@ -410,6 +400,7 @@ class Sentinella(threading.Thread):
         self.da = {}          # nome regola -> da quando la condizione e' vera (ts) o None
         self.falso_da = {}    # codice -> da quando la condizione e' falsa
         self.ult_cop = 0
+        self.avvio, self.ferme = time.time(), []     # salute della fonte (vedi salute)
         self.cop_cond = False
         self.sbr_primo = True   # primo controllo dopo l'avvio: uno sbrinamento gia' in corso non si riannuncia
         self.vent_primo = True  # VENT: idem per un «puoi chiudere» gia' comparso prima dell'avvio
@@ -419,6 +410,7 @@ class Sentinella(threading.Thread):
         while not self.fermo.is_set():
             try:
                 self.valuta()
+                self.salute()
                 self.avvisa_sbrinamento()
                 self.avvisa_finestre()   # VENT
                 self.app.eventi.chiudi("pannello_script")
@@ -433,6 +425,19 @@ class Sentinella(threading.Thread):
                 except Exception:
                     log.exception("non riesco nemmeno a segnalare l'errore (database non scrivibile?)")
             self.fermo.wait(60)
+
+    def salute(self):
+        """Nel registro, quando cambia: quali dati che la fonte deve mandare sono fermi (o non sono mai arrivati)."""
+        ora, fonte = time.time(), self.app.fonte
+        if ora - self.avvio < 900:      # all'avvio i dati sono quelli di prima: si aspetta
+            return
+        ult = self.app.db.ultimi_dict()
+        limite = max(3600, fonte["tempi"]["buco"])
+        ferme = [s for s in fonte.get("attese", []) if s not in ult or ora - ult[s][1] > limite]
+        if ferme != self.ferme:
+            quando = {s: f"{(ora - ult[s][1]) / 3600:.0f} h fa" if s in ult else "mai arrivato" for s in ferme}
+            log.info("%s, dati fermi: %s", fonte["nome"], ", ".join(f"{s} ({quando[s]})" for s in ferme) or "nessuno, tutto di nuovo in arrivo")
+            self.ferme = ferme
 
     # ----- utilita' -----
     def durata(self, nome, cond, ora):
@@ -480,9 +485,10 @@ class Sentinella(threading.Thread):
 
         if on("nessun_dato"):
             r = al["nessun_dato"]
-            ts = ult.get("acs.temperatura", (None, 0))[1] or 0
-            causa_nota = any(db.evento_aperto(c) for c in ("st_pdc_offline", "st_config")) or \
-                any(e[1].startswith("st_conn_") and e[4] is None for e in db.eventi_recenti(30))
+            ts = ult.get("acs.temperatura", (None, 0))[1] or db.cambio_fonte()     # dopo un cambio il silenzio si conta da li'
+            collegamento = f"{app.fonte.get('sigla')}_conn_"
+            causa_nota = any(db.evento_aperto(c) for c in app.fonte.get("spiegano_silenzio", [])) or \
+                any(e[1].startswith(collegamento) and e[4] is None for e in db.eventi_recenti(30))
             vecchio = ora - ts > float(r["minuti"]) * 60
             if ts and vecchio and not causa_nota:
                 m = round((ora - ts) / 60)
@@ -544,7 +550,7 @@ class Sentinella(threading.Thread):
             fuori = in_casa and att is not None and man is not None and abs(man - att) > lim
             m = self.durata("mandata", fuori, ora)
             self.imposta("mandata_lontana", m >= float(r["minuti"]),
-                         f"La mandata è {num_it(man)} °C, la curva prevede {num_it(att)} °C (scarto oltre "
+                         f"La mandata è {num_it(man)} °C, {'la pompa punta a' if curva['ora']['vera'] else 'la curva prevede'} {num_it(att)} °C (scarto oltre "
                          f"{num_it(lim)} °C).")
 
         if on("acs_bassa") and pdc_on:
@@ -574,7 +580,7 @@ class Sentinella(threading.Thread):
             if valido:
                 self.cop_cond = cop < float(r["sotto"]) if not self.cop_cond else cop < float(r["sotto"]) + 0.3
             self.imposta("cop_basso", valido and self.cop_cond,
-                         f"Negli ultimi giorni il COP stimato è {num_it(cop, 2)} (soglia {num_it(r['sotto'])}): "
+                         f"Negli ultimi giorni il COP{'' if e['calore'] == 'misurato' else ' stimato'} è {num_it(cop, 2)} (soglia {num_it(r['sotto'])}): "
                          "la pompa rende meno del solito.")
 
     # ----- sbrinamento: due avvisi informativi (inizio e fine), sempre senza suoneria -----

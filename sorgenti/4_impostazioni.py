@@ -38,7 +38,7 @@ DESCRIZIONI_ALLARME = {
     "portata_bassa": "Poca acqua nel circuito (filtro, aria, valvole).",
     "mandata_lontana": "La mandata è lontana da quella prevista dalla curva climatica, con una soglia per sopra e una per sotto.",
     "acs_bassa": "L'acqua calda sanitaria è troppo fredda.",
-    "cop_basso": "L'efficienza stimata (COP) è bassa.",
+    "cop_basso": "L'efficienza (COP) è bassa.",
     "sbrinamenti_frequenti": "Troppi sbrinamenti ravvicinati.",
     "sbrinamento_inizio": "Un messaggio, senza suoneria, quando la pompa entra in sbrinamento.",
     "sbrinamento_fine": "Un messaggio, senza suoneria, quando lo sbrinamento finisce (durata e consumo).",
@@ -100,19 +100,7 @@ def schema_impostazioni():
             _c("telegram.messaggi.sbrinamento_fine", "lungo", "Sbrinamento finito", "Segnaposto: {impianto} {durata} {consumo}."),
             _c("telegram.messaggi.finestre_chiudi", "lungo", "Puoi chiudere le finestre", "Segnaposto: {impianto} {calo} {um}."),   # VENT
         ]},
-        {"id": "collegamenti", "titolo": "SmartThings (pompa di calore)", "nota": "I token che si rinnovano da soli (OAuth) non si modificano qui.",
-         "campi": [
-            _c("smartthings.device_id", "testo", "ID della pompa di calore"),
-            _c("smartthings.pat", "segreto", "Token personale (PAT, dura 24 ore)", "Usato solo se l'OAuth non è configurato."),
-            _c("generale.intervallo_pdc_secondi", "int", "Leggi la pompa ogni (secondi)", "Minimo 20.", min=20, max=3600),
-        ]},
-        {"id": "refresh", "titolo": "Dati più freschi (refresh)", "nota": "SmartThings consegna i dati del compressore con 4-5 minuti di ritardo. "
-         "Con questa opzione, solo mentre la pompa lavora, il pannello le manda il comando «refresh» (non cambia nessuna impostazione) e a volte "
-         "i dati arrivano molto prima. Serve il permesso di comando del token (x:devices:*). È una prova: migliora, non elimina il ritardo.",
-         "campi": [
-            _c("smartthings.refresh.attivo", "bool", "Chiedi alla pompa di aggiornare i dati mentre lavora"),
-            _c("smartthings.refresh.ogni_secondi", "int", "Manda il refresh ogni (secondi)", "Minimo 30, consigliato 60.", min=30, max=600),
-        ]},
+        *[dict(s, fonte=i) for i, f in FONTI.items() for s in f.get("impostazioni", [])],     # sezioni delle fonti (conf.json)
         {"id": "netatmo", "titolo": "Netatmo (Smarther)", "campi": [
             _c("netatmo.home_id", "testo", "ID della casa"),
             _c("netatmo.room_id", "testo", "ID della stanza (Smarther)"),
@@ -145,7 +133,7 @@ def schema_impostazioni():
         {"id": "dispositivi", "titolo": "Dispositivi", "nota": "Per la pagina Dispositivi. Tutto facoltativo. I loghi non li fornisco io: "
          "metti i tuoi file nella cartella \"dati/loghi\" (smarther.svg, samsung.svg, netatmo.svg, bticino.svg; "
          "vanno bene anche .png).", "campi": [
-            _c("dispositivi.ip_pdc", "testo", "IP della pompa di calore", "Per es. 192.168.1.50. SmartThings non lo dice: "
+            _c("dispositivi.ip_pdc", "testo", "IP della pompa di calore", "Per es. 192.168.1.50. La pompa non lo comunica: "
                "serve solo per mostrarlo nella pagina Dispositivi."),
             _c("dispositivi.mac_pdc", "testo", "MAC della pompa di calore", "Per es. 28:6B:B4:00:00:00. Lo trovi nel router."),
             _c("dispositivi.ip_smarther", "testo", "IP dello Smarther", "Per es. 192.168.1.51."),
@@ -260,7 +248,8 @@ def stato_collegamenti(app, ora):
     return {
         "versione": VERSIONE, "python": sys.version.split()[0], "demo": app.demo,
         "avviato": int(AVVIO), "porta": cfg["generale"]["porta"], "cartella": str(app.base),
-        "smartthings": {**sv("st"), "accesso": info_accesso_st(app)},
+        "fonte": {"nome": app.fonte["nome"], **sv(app.fonte.get("sigla")), "accesso": info_accesso(app)} if "lettore" in app.fonte else None,
+        "fonte_dal": {"nome": app.fonte["nome"], "ts": app.db.cambio_fonte()} if app.db.cambio_fonte() else None,
         "netatmo": {**sv("nt"), "token_scade": int(float(nt.get("expires_at") or 0)) or None,
                     "configurato": bool(nt.get("client_id") and nt.get("refresh_token"))},
         "telegram": {"abilitato": bool(cfg["telegram"]["abilitato"]), "attivo": tg.attivo(), "problema": err,
@@ -276,6 +265,7 @@ def api_impostazioni(app, q):
     ora = int(time.time())
     cfg = app.cfg.leggi()
     sezioni, allarmi = schema_impostazioni()
+    sezioni = [s for s in sezioni if s.get("fonte", app.fonte_id) == app.fonte_id]   # le sezioni di una fonte spenta non si vedono
     for s in sezioni + allarmi:
         for c in s["campi"]:
             v = _leggi_percorso(cfg, c["chiave"])

@@ -8,7 +8,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const ls = {
   get(k, d) { try { const v = localStorage.getItem('pdc.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('pdc.' + k, JSON.stringify(v)); } catch {} },
+  set(k, v) { try { localStorage.setItem('pdc.' + k, JSON.stringify(v)); } catch { /* memoria del browser negata */ } },
 };
 const num = (v, d = 1) => (v == null || isNaN(v)) ? '—' : Number(v).toLocaleString('it-IT', {minimumFractionDigits: d, maximumFractionDigits: d});
 const gr = v => v == null ? '—' : num(v) + '°';
@@ -283,10 +283,12 @@ function statoCmd(cosa, s) {
 function rigaCmd(cosa, nome, s) {
   const v = statoCmd(cosa, s);
   if (v == null) return riga(nome, '<span class="mut">—</span>');
-  const sbl = Date.now() < S.sblocco, occ = !!(S.occ && S.occ[cosa]);
+  // lo Smarther si comanda sempre; la pompa solo se la fonte dei dati sa scrivere
+  const muto = cosa !== 'smarther' && !S.dati.fonte.comanda;
+  const sbl = Date.now() < S.sblocco && !muto, occ = !!(S.occ && S.occ[cosa]);
   const mReale = s.smarther_modo_casa === 'hg' ? 'hg' : s.smarther_modo;
   const m = cosa === 'smarther' && mReale ? ` <small class="mut">· ${esc(MODI_NT[mReale] || mReale)}</small>` : '';
-  return `<div class="riga"><span>${nome}${m}</span><b class="cmd">${occ ? '<span class="pill warn">ATTENDI…</span>' : sino(v)}<label class="sw ${sbl && !occ ? '' : 'bloccato'}"><input type="checkbox" data-cmd="${cosa}" aria-label="${nome}" ${v ? 'checked' : ''} ${sbl && !occ ? '' : 'disabled'}><span></span></label></b></div>`;
+  return `<div class="riga"><span>${nome}${m}</span><b class="cmd">${occ ? '<span class="pill warn">ATTENDI…</span>' : sino(v)}<label class="sw ${sbl && !occ ? '' : 'bloccato'}" ${muto ? `title="Con ${esc(S.dati.fonte.nome)} la pompa non si comanda"` : ''}><input type="checkbox" data-cmd="${cosa}" aria-label="${nome}" ${v ? 'checked' : ''} ${sbl && !occ ? '' : 'disabled'}><span></span></label></b></div>`;
 }
 // lo sblocco dura 30 s dall'ULTIMA azione: ogni comando (e ogni conferma) riparte da capo
 function armaSblocco() { clearTimeout(S.tLock); S.sblocco = Date.now() + 30000; S.tLock = setTimeout(() => { S.sblocco = 0; ridisegnaComandi(); }, 30200); }
@@ -300,7 +302,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', async e => {
   const i = e.target.closest && e.target.closest('input[data-cmd]'); if (!i) return;
-  const cosa = i.dataset.cmd, acceso = i.checked, nome = (COMANDI_UI.find(c => c[0] === cosa) || [, cosa])[1];
+  const cosa = i.dataset.cmd, acceso = i.checked, nome = (COMANDI_UI.find(c => c[0] === cosa) || ['', cosa])[1];
   if (!acceso && !window.confirm('Spegnere: ' + nome + '?')) { i.checked = true; armaSblocco(); ridisegnaComandi(); return; }
   armaSblocco();
   S.occ = S.occ || {}; S.occ[cosa] = true; S.opt[cosa] = {v: acceso, fino: Date.now() + 120000};
@@ -322,7 +324,7 @@ function sistema(d) {
     riga('Modo acqua calda', esc(d.acs.modo || '—')),
     riga('Valvola deviatrice', s.valvola === 'room' ? 'Verso il riscaldamento' : s.valvola ? 'Verso il bollitore' : '—'),
     riga('Sbrinamento', s.sbrinamento ? '<span class="pill warn">IN CORSO</span>' : 'No'),
-    riga('Collegamento SmartThings', online(s.salute === 'online' ? true : s.salute ? false : null)),
+    riga(`Collegamento ${esc(S.dati.fonte.nome)}`, online(s.salute === 'online' ? true : s.salute ? false : null)),
     riga('Collegamento Smarther', online(s.smarther === 'si' ? true : s.smarther ? false : null)),
   ].join(''));
 }
@@ -342,7 +344,7 @@ function prestazioni(d) {
   const attivo = (p.freq_compressore || 0) > 0;
   const rt = document.getElementById('prest-rit'), r = d.ritardo_ciclo, et = document.getElementById('prest-et');
   const m = d.prestazioni_ts ? Math.round((d.ora - d.prestazioni_ts) / 60) : null;
-  // il compressore arriva da SmartThings con qualche minuto di ritardo: si dice quanti, cosi' non sembra un errore
+  // con una fonte in ritardo il compressore arriva dopo qualche minuto: si dice quanti, cosi' non sembra un errore
   if (et) {
     et.textContent = m == null || (!attivo && m <= 20) ? '' : m < 2 ? 'dato aggiornato' : 'dato di ' + (m < 90 ? m + ' min' : Math.round(m / 60) + ' ore') + ' fa';
     et.className = 'et' + (m != null && m > 20 ? ' vecchio-et' : '');
@@ -401,7 +403,7 @@ function curva(c) {
     <div class="box2">
       <div class="bx tn c-acs"><small class="eti">Freddo</small><p><b>${num(A.mandata, 0)}°C</b><span>mandata a <strong>${num(A.esterna, 0)}°C</strong> esterni</span></p></div>
       <div class="bx tn c-est"><small class="eti">Mite</small><p><b>${num(Z.mandata, 0)}°C</b><span>mandata a <strong>${num(Z.esterna, 0)}°C</strong> esterni</span></p></div>
-      ${c.ora.esterna != null ? `<div class="bx tn c-casa"><small class="eti">Adesso</small><p><b>${num(c.ora.mandata)}°C</b><span>mandata prevista a <strong>${num(c.ora.esterna)}°C</strong> esterni</span></p></div>` : ''}
+      ${c.ora.esterna != null ? `<div class="bx tn c-casa"><small class="eti">Adesso</small><p><b>${num(c.ora.mandata)}°C</b><span>${c.ora.vera ? 'obiettivo della pompa con' : 'mandata prevista a'} <strong>${num(c.ora.esterna)}°C</strong> esterni</span></p></div>` : ''}
     </div>
     <ul class="nota-cv">
       <li><i class="lg"></i>Linea dalle impostazioni della PdC</li>
@@ -438,11 +440,12 @@ function tooltipCurva(e) {
   tip.style.transform = y < 56 ? 'translate(-50%,0)' : '';
 }
 
-const TIT_AVVISI = {st_pdc_offline: 'Pompa di calore offline', nt_webhook: 'Webhook Netatmo non attivi', st_pat: 'Token SmartThings in scadenza',
-  st_ciclo_formato: 'Dati del ciclo in un formato nuovo', boost_ripristino: 'Boost non ripristinato', pannello_script: 'Errore nei controlli automatici'};
+// i titoli degli avvisi della fonte dei dati arrivano dal server
+const TIT_AVVISI = {nt_webhook: 'Webhook Netatmo non attivi',
+  boost_ripristino: 'Boost non ripristinato', pannello_script: 'Errore nei controlli automatici'};
 function avvisi() {
   html('avvisi', (S.dati.eventi || []).map(e => {
-    const t = TIT_AVVISI[e.codice];   // senza titolo noto, il testo intero fa da titolo
+    const t = TIT_AVVISI[e.codice] || S.dati.fonte.avvisi[e.codice];   // senza titolo noto, il testo intero fa da titolo
     return `<div class="av2 ${e.livello === 'errore' ? '' : 'warn'}"><i>!</i><div class="t"><b>${esc(t || e.testo)}</b>${t ? `<small>${esc(e.testo)}</small>` : ''}</div><small class="o">dalle ${hhmm(e.ts)}</small></div>`;
   }).join(''));
 }
@@ -883,7 +886,7 @@ function zoomaGiu(e) {
   if (dita.size === 2 && !pizzico) {
     const [a, b] = [...dita.values()], v = S.dati;
     pizzico = {el, dist0: Math.max(30, Math.abs(a.x - b.x)), span0: v.a - v.da, tc: v.da + unita(fraz(el, (a.x + b.x) / 2)) * (v.a - v.da)};
-    try { dita.forEach((_, id) => el.setPointerCapture(id)); } catch {}
+    try { dita.forEach((_, id) => el.setPointerCapture(id)); } catch { /* dito gia' alzato */ }
     togliCursore();
   }
 }
@@ -894,7 +897,7 @@ function zoomaMuovi(e) {
     if (!trascina) {
       if (Math.abs(p.x - p.x0) < 8 || Math.abs(p.x - p.x0) < Math.abs(p.y - p.y0)) return false;
       trascina = {da: S.zoom.da, span: S.zoom.a - S.zoom.da, x0: p.x0};
-      try { p.el.setPointerCapture(e.pointerId); } catch {}
+      try { p.el.setPointerCapture(e.pointerId); } catch { /* dito gia' alzato */ }
       togliCursore(); tocco = null;
     }
     const o = S.dati.pieno || S.dati;
@@ -1141,6 +1144,11 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.28.0', quando: '12 dicembre 2026', titolo: 'La fonte dei dati si sceglie', righe: [
+    ['n', 'Fonti dei dati separate', 'Tutto ciò che dipende da dove arrivano i dati della pompa (lettura, comandi, impostazioni, avvisi, tempi) sta in una cartella a parte, una per fonte. Si sceglie con «fonte» nelle impostazioni generali di config.json. Per ora la fonte completa è SmartThings, e con quella il pannello si comporta come prima.'],
+    ['n', 'Dato vero al posto della stima', 'Quando la fonte manda il calore prodotto, la mandata obiettivo o un contatore elettrico fitto, il pannello usa quelli; dove mancano continua a stimarli.'],
+    ['n', 'Salute della fonte nel Registro', 'Una riga all’ora con letture riuscite, fallite e valori cambiati; una riga quando un dato smette di arrivare e quando torna.'],
+  ]},
   {v: '0.27.2', quando: '9 dicembre 2026', titolo: 'Avvisi più leggibili', righe: [
     ['m', 'Avvisi della Dashboard', 'Ogni avviso ha un titolo corto in grassetto (per esempio «Pompa di calore offline»), la spiegazione in grigio sotto e l’ora a destra. Barretta colorata, icona col «!» e sfondo rosso o giallo più marcati ma meno «urlati» di prima. Testi in italiano corretto.'],
   ]},
@@ -1520,7 +1528,7 @@ function disegnaEfficienza(d) {
       <div class="val"><div class="n"><span>${fm(t.el_casa + t.el_acs + t.el_riposo)}</span><i>kWh</i></div></div>
       <div class="sub"><span>Risc. <b>${fm(t.el_casa)}</b></span><span>Acqua <b>${fm(t.el_acs)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
     ${meseCosto(d.mese)}
-    <article class="card acc" style="--acc:var(--casa)"><div class="ch"><span class="et">Calore prodotto (stima)</span></div>
+    <article class="card acc" style="--acc:var(--casa)"><div class="ch"><span class="et">Calore prodotto${{stimato: ' (stima)', 'in parte': ' (in parte stimato)'}[d.calore] || ''}</span></div>
       <div class="val"><div class="n"><span>${fm(t.calore_casa + t.calore_acs)}</span><i>kWh</i></div></div>
       <div class="sub"><span>Risc. <b>${fm(t.calore_casa)}</b></span><span>Acqua <b>${fm(t.calore_acs)}</b></span></div>${rigaConf(d, t.calore_casa + t.calore_acs, pt.calore_casa + pt.calore_acs, v => fm(v) + ' kWh', '', 1)}</article>
     <article class="card acc" style="--acc:var(--acs)"><div class="ch"><span class="et">Ore di funzionamento</span></div>
@@ -1528,8 +1536,8 @@ function disegnaEfficienza(d) {
       <div class="sub"><span>Risc. <b>${fm(t.ore_casa)}</b></span><span>Acqua <b>${fm(t.ore_acs)}</b></span></div>${rigaConf(d, t.ore_casa + t.ore_acs, pt.ore_casa + pt.ore_acs, v => fm(v) + ' h', '', 0.5)}</article>
   </div>
   ${notaConf(d)}
-  <ul class="nota-cv alto"><li><i class="in"></i><span>Il calore è una stima, non una misura. <button type="button" class="come-b" data-come="calc" aria-expanded="false">Come si calcola</button></span></li></ul>
-  <p class="come-t alto" id="come-calc" hidden>Il calore si stima così: portata dell'acqua × differenza di temperatura tra mandata e ritorno × 0,0698 (il risultato è in kW, con la portata in L/min e la temperatura in °C). Il COP è il calore prodotto diviso l'energia elettrica assorbita, e si calcola solo quando la pompa lavora (riscaldamento e acqua calda): lo standby non conta. Il totale dell'energia elettrica, invece, comprende anche lo standby.${d.energia_contatore != null ? ` Contatore della PdC nel periodo: ${fm(d.energia_contatore, 1)} kWh.` : ''}</p>
+  <ul class="nota-cv alto"><li><i class="in"></i><span>${d.calore === 'misurato' ? 'Il calore è quello misurato dalla pompa.' : d.calore === 'in parte' ? 'Il calore è misurato dalla pompa; dove il dato manca è stimato.' : 'Il calore è una stima, non una misura.'} <button type="button" class="come-b" data-come="calc" aria-expanded="false">Come si calcola</button></span></li></ul>
+  <p class="come-t alto" id="come-calc" hidden>${d.calore === 'stimato' ? 'Il calore si stima così:' : 'Dove non è misurato, il calore si stima così:'} portata dell'acqua × differenza di temperatura tra mandata e ritorno × 0,0698 (il risultato è in kW, con la portata in L/min e la temperatura in °C). Il COP è il calore prodotto diviso l'energia elettrica assorbita, e si calcola solo quando la pompa lavora (riscaldamento e acqua calda): lo standby non conta. Il totale dell'energia elettrica, invece, comprende anche lo standby.${d.energia_contatore != null ? ` Contatore della PdC nel periodo: ${fm(d.energia_contatore, 1)} kWh.` : ''}</p>
   <div class="grid2 uguali">
     <article class="card"><div class="ch"><h2>Energia elettrica al giorno</h2><div class="legg" id="lg-en">${legEf('en', null)}</div></div><div id="g-en"></div></article>
     <article class="card"><div class="ch"><h2>COP al giorno</h2><div class="legg" id="lg-cop">${legEf('cop', null)}</div></div><div id="g-cop"></div></article>
@@ -1693,15 +1701,15 @@ const SEP = ' <span class="sep">·</span> ';
 const pallino = (cls, t) => `<span class="pill ${cls}">${t}</span>`;
 
 function statoImpostazioni(st) {
-  const s = st.smartthings, n = st.netatmo, t = st.telegram, db = st.database;
-  const acc = s.accesso.tipo === 'oauth' ? 'OAuth' + SEP + pallino('si', 'si rinnova da solo') + (s.accesso.scade ? `${SEP}<small class="mut">token valido fino alle ${hhmm(s.accesso.scade)}</small>` : '')
-    : s.accesso.tipo === 'pat' ? 'Token personale' + SEP + pallino('no', s.accesso.eta_ore == null ? 'dura 24 ore' : 'attivo da ' + num(s.accesso.eta_ore, 0) + ' h su 24')
-    : s.accesso.tipo === 'demo' ? 'Demo' : '—';
+  const s = st.fonte, n = st.netatmo, t = st.telegram, db = st.database;
+  const x = s && s.accesso;
+  const acc = x ? esc(x.testo) + (x.stato ? SEP + pallino(x.cls, x.stato) : '') + (x.ora ? `${SEP}<small class="mut">${esc(x.nota)} ${hhmm(x.ora)}</small>` : '') : '';
   const ok = (v, msg) => v ? pallino('si', 'OK') : pallino('bad', msg || 'Problema');
   return [
-    riga('SmartThings · accesso', acc),
-    riga('SmartThings · ultima lettura', s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`),
+    ...(s ? [...(acc ? [riga(`${esc(s.nome)} · accesso`, acc)] : []),
+    riga(`${esc(s.nome)} · ultima lettura`, s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`)] : []),
     riga('Netatmo · Smarther', !n.configurato ? pallino('no', 'non configurato') : n.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(n.messaggio)}</small>` : `${ok(n.ultimo_ok)}${SEP}<small class="mut">${fa(n.ultimo_ok)}</small>`),
+    ...(st.fonte_dal ? [riga('Dati della pompa', `${esc(st.fonte_dal.nome)}${SEP}<small class="mut">dal ${dm(st.fonte_dal.ts)}</small>`)] : []),
     riga('Telegram', !t.abilitato ? pallino('off', 'spento') : t.problema ? pallino('bad', 'da configurare') + `${SEP}<small class="mut">${esc(t.problema)}</small>` : t.messaggio ? pallino('bad', 'ultimo invio fallito') + `${SEP}<small class="mut">${esc(t.messaggio)}</small>` : pallino('si', 'attivo') + (t.ultimo_ok ? `${SEP}<small class="mut">ultimo messaggio ${fa(t.ultimo_ok)}</small>` : '')),
     riga('Database', `${num(db.righe, 0)} misure${db.mb != null ? ' · ' + num(db.mb, 1) + ' MB' : ''}${db.dal ? ' <small class="mut">dal ' + dm(db.dal).slice(0, 5) + '</small>' : ''}`),
     riga('Anomalie aperte', st.eventi_aperti ? pallino('bad', st.eventi_aperti) : pallino('si', 'nessuna')),
@@ -1774,7 +1782,7 @@ function editorFsv(r) {
     <div class="fe-r"><span class="mut">Nuovo valore</span><span>${campo}</span></div>
     ${r.nota ? `<small class="mut">${esc(r.nota)}</small>` : ''}
     ${r.limiti ? `<small class="mut">Limiti del manuale: ${esc(r.limiti)}</small>` : ''}
-    <small class="mut">Il valore parte dal pannello alla pompa tramite SmartThings. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
+    <small class="mut">Il valore parte dal pannello alla pompa tramite ${esc(S.dati.fonte.nome)}. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
     ${S.fsvErr ? `<div class="fe-err">${esc(S.fsvErr)}</div>` : ''}
     ${bottoniEditor('fsv', 'Cambia nella pompa')}</div>`;
 }
@@ -1800,18 +1808,18 @@ function cronologiaFsv(lista) {
     return `<div class="riga"><span>${esc(dataLunga(v.ts))}</span><b>${esc(v.id)} · ${esc(v.nome)}<small class="mut nota-r">${esc(v.prima)} → ${esc(v.dopo)}</small><small class="mut nota-r">${fonte}</small></b></div>`;
   }).join('');
   return `<article class="card dev"><div class="ch"><h2>Cronologia modifiche</h2></div>
-    <p class="nota-sez">I cambi che il pannello ha visto nelle impostazioni, con il valore di prima. La data è quella in cui il pannello ha visto il valore nuovo: SmartThings può essere in ritardo rispetto alla pompa.</p>${righe}${nav}</article>`;
+    <p class="nota-sez">I cambi che il pannello ha visto nelle impostazioni, con il valore di prima. La data è quella in cui il pannello ha visto il valore nuovo: ${esc(S.dati.fonte.nome)} può essere in ritardo rispetto alla pompa.</p>${righe}${nav}</article>`;
 }
 function disegnaInstallatore(d) {
   S.fuori = d.da_casa === false;     // da fuori casa: FSV, temperatura/modo dell'acqua e boost restano bloccati
   const i = d.installatore, testa = cardRegolazioni(d);
-  if (!i || !i.totale) return testa + `<article class="card dev"><div class="vuoto">La pompa non ha ancora comunicato impostazioni installatore. Appena SmartThings le manda, compaiono qui (il pannello le legge ogni ora circa).</div></article>`;
+  if (!i || !i.totale) return testa + `<article class="card dev"><div class="vuoto">La pompa non ha ancora comunicato impostazioni installatore. Appena ${esc(S.dati.fonte.nome)} le manda, compaiono qui (il pannello le legge ogni ora circa).</div></article>`;
   const testo = i.gruppi.map(g => `${g.titolo}\n` + g.righe.map(r => `${r.id}  ${r.nome}: ${r.v}`).join('\n')).join('\n\n');
   const sommario = [`<b>${i.totale}</b> impostazioni`, i.cambiati ? `<b>${i.cambiati}</b> cambiate da quando il pannello osserva` : '', i.fuori ? `<b class="rosso">${i.fuori}</b> fuori limiti` : '', i.letto ? `lette ${esc(fa(i.letto))}` : ''].filter(Boolean).join(' · ');
   return testa + `<article class="card dev">
     <div class="ch"><h2>Impostazioni installatore (FSV)</h2><span class="ch-b"><button type="button" class="copia" data-copia="${esc(testo)}" title="Copia tutto l'elenco">Copia elenco</button></span></div>
     <p class="nota-sez">${sommario}</p>
-    <p class="nota-sez">Sono i valori che la pompa comunica tramite SmartThings (i codici FSV del manuale). L'intervallo sotto ogni valore è quello del manuale Samsung EHS Mono e può variare da modello a modello. ${S.fuori ? '' : 'Per cambiarne uno: «Sblocca modifiche» in alto, la matita ✎ della riga, il nuovo valore e la conferma.'}</p>
+    <p class="nota-sez">Sono i valori che la pompa comunica tramite ${esc(S.dati.fonte.nome)} (i codici FSV del manuale). L'intervallo sotto ogni valore è quello del manuale Samsung EHS Mono e può variare da modello a modello. ${S.fuori ? '' : 'Per cambiarne uno: «Sblocca modifiche» in alto, la matita ✎ della riga, il nuovo valore e la conferma.'}</p>
   </article>` + i.gruppi.map(g => `<details class="card dev fsv-gr" data-fsv="${esc(g.id)}" ${S.fsvAperti.has(g.id) || (S.fsvMod && g.righe.some(r => r.id === S.fsvMod)) ? 'open' : ''}><summary><span class="t">${esc(g.titolo)}</span><span class="d">${g.righe.length} impostazioni</span></summary>${g.righe.map(rigaFsv).join('')}</details>`).join('') + cronologiaFsv(i.cronologia);
 }
 // pagine «‹ 1 di N ›» (cronologia FSV e registro comandi): chiave = campo di S che tiene la pagina corrente
@@ -1881,7 +1889,7 @@ function editorReg(r) {
     <div class="fe-r"><span class="mut">Nuovo valore</span><span>${campo}</span></div>
     ${r.lo != null ? `<small class="mut">Limiti della pompa: da ${r.lo} a ${r.hi} ${esc(r.unita)}</small>` : ''}
     ${opz && opz[2] ? `<small class="avviso-reg">${esc(opz[2])}</small>` : ''}
-    <small class="mut">Il comando parte dal pannello alla pompa tramite SmartThings. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
+    <small class="mut">Il comando parte dal pannello alla pompa tramite ${esc(S.dati.fonte.nome)}. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
     ${S.regErr ? `<div class="fe-err">${esc(S.regErr)}</div>` : ''}
     ${bottoniEditor('reg', 'Cambia nella pompa')}</div>`;
 }
@@ -1895,9 +1903,10 @@ function rigaReg(r) {
 function cardRegolazioni(d) {
   const g = d.regolazioni; if (!g) return '';
   const sbl = Date.now() < S.sbloccoFsv;
-  const lock = S.fuori ? '' : `<span class="ch-b"><button type="button" class="sec piccolo ${sbl ? 'sbloccato' : ''}" id="b-lock-fsv">${sbl ? 'Modifiche sbloccate · Blocca' : 'Sblocca modifiche'}</button></span>`;
-  const testo = S.fuori ? 'Qui sotto i valori attuali della pompa.'
-    : 'Per cambiare un valore (qui sotto o negli FSV): «Sblocca modifiche» (restano sbloccate 30 secondi dall’ultima azione), la matita ✎, il nuovo valore e la conferma. La pompa deve poi comunicare il valore nuovo: SmartThings può metterci un po’, e finché non lo fa la riga dice «in attesa».';
+  const lock = S.fuori ? '' : `<span class="ch-b"><button type="button" class="sec piccolo ${sbl ? 'sbloccato' : ''}" id="b-lock-fsv" ${S.dati.fonte.comanda ? '' : 'disabled'}>${sbl ? 'Modifiche sbloccate · Blocca' : 'Sblocca modifiche'}</button></span>`;
+  const testo = !S.dati.fonte.comanda ? `Qui sotto i valori della pompa. Con ${esc(S.dati.fonte.nome)} per ora non si possono cambiare.`
+    : S.fuori ? 'Qui sotto i valori attuali della pompa.'
+    : `Per cambiare un valore (qui sotto o negli FSV): «Sblocca modifiche» (restano sbloccate 30 secondi dall’ultima azione), la matita ✎, il nuovo valore e la conferma. La pompa deve poi comunicare il valore nuovo: ${esc(S.dati.fonte.nome)} può metterci un po’, e finché non lo fa la riga dice «in attesa».`;
   const avviso = S.fuori ? '<div class="avviso warn"><span>⚠️</span><div>Sei collegato da internet: le modifiche (FSV, acqua calda, Boost, modo della pompa) si fanno solo aprendo il pannello dal tunnel SSH.</div></div>' : '';
   return `<article class="card dev"><div class="ch"><h2>Regolazioni</h2>${lock}</div>
     <p class="nota-sez">${testo}</p></article>${avviso}
@@ -2000,7 +2009,7 @@ function disegnaDispositivi(d) {
   const h = tabsDisp() + `<div class="dev-griglia">${d.schede.map(s => schedaDisp(s, d)).join('')}</div>
     ${cardComandi(d.comandi)}
     <article class="card dev"><div class="ch"><h2>Storico delle versioni</h2></div>
-    <p class="nota-sez">Il pannello segna ogni volta che cambia una versione (per esempio quando SmartThings aggiorna la pompa). Le date partono da quando il pannello ha iniziato a guardare.</p>${righe}${inizio}</article>`;
+    <p class="nota-sez">Il pannello segna ogni volta che cambia una versione (per esempio quando la pompa si aggiorna). Le date partono da quando il pannello ha iniziato a guardare.</p>${righe}${inizio}</article>`;
   if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; }
 }
 const PER_PAG = 5;

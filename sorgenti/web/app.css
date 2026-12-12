@@ -323,7 +323,7 @@ a{color:var(--acs)}
 .dev-st{display:grid;gap:4px;justify-items:end}
 .dev-gr{margin-top:12px}
 .dev-gr h3{margin:0 0 2px}
-.dev .riga b,.plg .riga b{max-width:68%;word-break:break-word;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.dev .riga b,.plg .riga b{max-width:68%;overflow-wrap:anywhere;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .dev .riga b .val-c,.plg .riga b .val-c{font-variant-numeric:tabular-nums;text-wrap:balance}
 .dev .riga>span:first-child,.plg .riga>span:first-child{max-width:62%}
 .dev .riga,.plg .riga{align-items:flex-start}
@@ -409,7 +409,7 @@ details.riq[open]>summary::after,.fsv-gr[open]>summary .d::after,.cl-vecchie[ope
 .mt-pan .azioni-t .sec{padding:4px 10px;font-size:12.5px;font-weight:600;line-height:1;border-radius:8px}
 .reg-filtro{display:flex;align-items:center;gap:8px;margin:12px 0 8px;font-size:14px;color:var(--mut)}
 .reg-log{max-height:420px;overflow:auto;background:var(--card2);border:1px solid var(--linea);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.rl{white-space:pre-wrap;word-break:break-word;color:var(--mut)}
+.rl{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--mut)}
 .rl.WARNING{color:#ffb547}.rl.ERROR,.rl.CRITICAL{color:#ff7a6b}
 
 /* Impostazioni: tab e riquadri collassabili */
@@ -541,7 +541,7 @@ button.pericolo{background:#7a1f2b!important;border:1px solid #a8323f!important;
 .fsv-edit .fe-r{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;font-size:14px}
 .fsv-edit input,.fsv-edit select{font:inherit;color:var(--txt);background:rgba(255,255,255,.08);border:1px solid var(--linea);border-radius:8px;padding:6px 10px;max-width:100%}
 .fsv-edit input[type=number]{width:96px}
-.fsv-edit .fe-err{padding:8px 10px;border-radius:8px;background:rgba(255,77,94,.16);color:#ff8a95;font-size:13px;word-break:break-word}
+.fsv-edit .fe-err{padding:8px 10px;border-radius:8px;background:rgba(255,77,94,.16);color:#ff8a95;font-size:13px;overflow-wrap:anywhere}
 .fsv-edit .fe-b{display:flex;justify-content:flex-end;gap:8px}
 .fsv-edit button.cambia{font-weight:650;border:0;border-radius:10px;background:#ffc83d;color:#1a1200;cursor:pointer}
 .fsv-edit button:disabled{opacity:.5;cursor:wait}

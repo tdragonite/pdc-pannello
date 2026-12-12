@@ -36,24 +36,21 @@ def cmd_stato(app):
         print(f"{serie:26} {fmt_val(num, txt):>12}   {datetime.fromtimestamp(ts):%d/%m %H:%M:%S} ({quando})")
     nf = sum(1 for r in righe if r[0].startswith("fsv."))
     print(f"\n(+ {nf} impostazioni FSV della PdC salvate)")
-    ac = info_accesso_st(app)
-    print("Accesso SmartThings:", {"oauth": "OAuth (si rinnova da solo)", "pat": "token personale PAT (24 ore)"}.get(ac["tipo"], ac["tipo"]))
+    ac = info_accesso(app)
+    if ac:
+        print(f"Accesso {app.fonte['nome']}:", ac.get("esteso", ac.get("testo")))
     aperti = [e for e in app.db.eventi_recenti(30) if e[4] is None]
     for _, cod, _liv, testo, _ in aperti:
         print(f"ANOMALIA APERTA [{cod}]: {testo}")
 
 
 def cmd_diagnostica(app):
-    cfg = app.cfg.leggi()
     da = int(time.time()) - 72 * 3600
-    out = {"versione": VERSIONE, "generato": datetime.now().isoformat(timespec="seconds"),
-           "mappa_ciclo": cfg["mappa_ciclo"], "campioni_ciclo": [], "serie": {}, "stati": {}}
+    out = {"versione": VERSIONE, "generato": datetime.now().isoformat(timespec="seconds"), "serie": {}, "stati": {}}
+    for f in FONTI.values():
+        if "diagnostica" in f:
+            out.update(f["diagnostica"](app, da))
     with closing(app.db._c()) as c:
-        for tipo, ts, hx in c.execute("SELECT tipo, ts, hex FROM ciclo WHERE ts>=? ORDER BY ts", (da,)):
-            _, valori, problema = decodifica_ciclo(tipo, hx, cfg["mappa_ciclo"])
-            out["campioni_ciclo"].append({"ts": ts, "ora_utc": datetime.fromtimestamp(ts, timezone.utc)
-                                          .strftime("%H:%M:%S"), "tipo": tipo, "hex": hx,
-                                          "decodificato": valori, "problema": problema})
         for serie, ts, v in c.execute("SELECT serie, ts, valore FROM misure WHERE ts>=? AND serie NOT LIKE 'ciclo.%' "
                                       "ORDER BY serie, ts", (da,)):
             out["serie"].setdefault(serie, []).append([ts, v])
@@ -64,7 +61,7 @@ def cmd_diagnostica(app):
     p = app.base / "diagnostica" / "diagnostica.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"Creato diagnostica/{p.name}: {len(out['campioni_ciclo'])} campioni ciclo, {len(out['serie'])} serie. "
+    print(f"Creato diagnostica/{p.name}: {len(out.get('campioni_ciclo', []))} campioni ciclo, {len(out['serie'])} serie. "
           f"Non contiene password ne' token.")
 
 
@@ -136,7 +133,7 @@ def main(argv=None, base=AQUI):
     if not cfg.esiste():
         cfg.crea_modello()
         print(f"Ho creato config.json (vuoto) in:\n  {base}\n"
-              "Aprilo con un editor di testo, compila almeno la sezione smartthings (e netatmo), poi rilancia.")
+              f"Aprilo con un editor di testo, compila almeno la sezione {fonte_predefinita()} (e netatmo), poi rilancia.")
         if not a.demo:
             return 0
     imposta_log(base)
@@ -163,7 +160,11 @@ def main(argv=None, base=AQUI):
         cmd_diagnostica(app)
         return 0
     if a.comando == "ridecodifica":
-        righe, valori = app.db.ridecodifica(app.cfg.leggi()["mappa_ciclo"])
+        righe = valori = 0
+        for f in FONTI.values():
+            if "ridecodifica" in f:
+                r, v = f["ridecodifica"](app)
+                righe, valori = righe + r, valori + v
         print(f"Rifatta la decodifica di {righe} campioni ({valori} valori).")
         return 0
     if a.comando == "imposta-password":
@@ -188,9 +189,10 @@ def main(argv=None, base=AQUI):
     if not a.demo and not app.blocca_istanza():
         print("Un'altra copia del pannello e' gia' attiva (o la porta_lock e' occupata). Chiudila prima.")
         return 1
-    log.info("Pannello %s avviato", VERSIONE)
-    if not a.demo:
-        log.info("SmartThings: accesso con %s", "OAuth" if not app.token_st.usa_pat() else "token personale (PAT, 24 ore)")
+    log.info("Pannello %s avviato, fonte dei dati: %s", VERSIONE, app.fonte["nome"])
+    ac = None if a.demo else info_accesso(app)
+    if ac:
+        log.info("%s: accesso con %s", app.fonte["nome"], ac["registro"])
     srv = None
     try:
         if a.una_volta:

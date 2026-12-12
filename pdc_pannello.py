@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Pannello locale per pompa di calore Samsung EHS (SmartThings) + Smarther (Netatmo).
+Pannello locale per pompa di calore Samsung EHS + Smarther (Netatmo).
 
 Cosa fa:
-  - legge a intervalli SmartThings (pompa) e Netatmo (Smarther) e salva tutto in SQLite (dati/pdc.db)
+  - legge la pompa dalla fonte scelta (sorgenti/fonti) e lo Smarther da Netatmo e salva tutto in SQLite (dati/pdc.db)
   - decodifica i dati "ehsCycleData" (mandata, ritorno, esterna, portata, Hz, pompa)
   - serve il pannello web (Dashboard, Analisi, Efficienza, Dispositivi, Impostazioni, Changelog)
   - avvisi Telegram, plugin (Alexa, widget), backup e compattazione notturni
@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.27.2"
+VERSIONE = "0.28.0"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -64,116 +64,40 @@ if sys.version_info < (3, 10):
     sys.exit(f"Serve Python 3.10 o piu' recente (hai la {sys.version.split()[0]}): scaricalo da python.org e rilancia il pannello.")
 
 AQUI = Path(__file__).resolve().parent
-ST_API = "https://api.smartthings.com/v1"
-ST_BASE = "https://api.smartthings.com"
 NT_BASE = "https://api.netatmo.com"
 
 log = logging.getLogger("pdc")
 
+# Le fonti dei dati della pompa: ognuna si descrive da sola in sorgenti/fonti/<nome>/ (conf.json e, se serve, fonte.py);
+# costruisci.py le mette qui dentro. Il pannello chiede, non sa chi sono. Chiavi usate (tutte facoltative tranne "nome"):
+# nome, tempi (passo dei calcoli, durata di un campione, buco massimo, intervallo), attese (le serie che deve mandare:
+# il registro dice se qualcuna e' ferma), predefinita, ritardata (dati in ritardo: servono le correzioni), sigla, config, avvisi, avvisi_brevi,
+# spiegano_silenzio, impostazioni, dispositivi; e dal programma: prepara, lettore, comandi, accesso, refresh,
+# ridecodifica, diagnostica, migra_config
+FONTI = {}
 
-# ==========================================================================
-# DECODIFICA DEI DATI CICLO (samsungce.ehsCycleData)
-# ==========================================================================
-# Fonte: "Cycle Data Decoding Guide" di Dwellsee (ricavata per reverse engineering,
-# Samsung non la documenta) + controllo sui dati reali di questa pdc.
-# Il layout si sceglie dalla LUNGHEZZA del blob: per la tua pdc indoor = 31 byte, outdoor = 28.
-# valore = (byte + offset) * scala.  Un byte uguale a uno dei "nulli" = dato non disponibile.
-# Si puo' correggere tutto da config.json -> "mappa_ciclo" senza toccare il codice
-# (poi:  python pdc_pannello.py ridecodifica).
-
-def _t(byte, minimo=-20, massimo=100):
-    """temperatura: byte - 55 gradi"""
-    return {"byte": byte, "tipo": "u8", "offset": -55, "scala": 1, "min": minimo,
-            "max": massimo, "nulli": [5, 255], "unita": "°C", "attivo": True}
+# le serie che vengono dalla pompa: quelle piu' vecchie dell'ultimo cambio di fonte non sono «di adesso»
+SERIE_POMPA = ("acs.", "risc.", "pot.", "en.", "ciclo.", "pdc.", "info.pdc.", "fsv.")
 
 
-def _u8(byte, unita, scala=1, minimo=0, massimo=100):
-    return {"byte": byte, "tipo": "u8", "offset": 0, "scala": scala, "min": minimo,
-            "max": massimo, "nulli": [255], "unita": unita, "attivo": True}
+def fonte_predefinita():
+    return next((i for i, f in FONTI.items() if f.get("predefinita")), next(iter(FONTI)))
 
 
-def _hz(byte):
-    return {"byte": byte, "tipo": "u16", "offset": 0, "scala": 1, "min": 0, "max": 200,
-            "nulli": [65535], "unita": "Hz", "attivo": True}
+def fonte_in(storia, t):
+    """La fonte in uso all'istante t, dalla storia [[istante, fonte]]; prima della storia c'era solo quella predefinita."""
+    return next((f for quando, f in reversed(storia) if quando <= t), None) or fonte_predefinita()
 
 
-def _portata31(byte=6):
-    """Portata del formato a 31 byte: i byte 6-7 insieme sono UN numero a 16 bit, in decimi di L/min (guida Dwellsee,
-    corretta l'8-9/11/2026). Sopra 60 L/min e' un campione corrotto (la pompa a volte rimanda lo stesso istante col valore
-    moltiplicato per 10 e tagliato a 16 bit): si scarta."""
-    return {"byte": byte, "tipo": "u16", "offset": 0, "scala": 0.1, "min": 0, "max": 60,
-            "nulli": [65535], "unita": "L/min", "attivo": True}
+def tempo(db, chiave, da, a):
+    """Un tempo dei calcoli per la finestra [da, a]: quello della fonte PIU' LENTA fra quelle presenti nel periodo."""
+    storia = db.storia_fonte()
+    presenti = {fonte_in(storia, da)} | {f for quando, f in storia if da < quando <= a}
+    return max(FONTI[f]["tempi"][chiave] for f in presenti if f in FONTI)
 
 
-_OUTDOOR = {
-    "freq_compressore": _hz(0),
-    "freq_target": _hz(2),
-    "scarico": _t(5, -20, 150),
-    "evaporazione": _t(6),
-    "esterna": _t(8, -40, 60),
-}
-
-MAPPA_CICLO_DEFAULT = {
-    "_nota": "valore = (byte + offset) * scala. Fonte: guida di decodifica Dwellsee. Per disattivare "
-             "un campo metti \"attivo\": false. Dopo ogni modifica: python pdc_pannello.py ridecodifica",
-    "outdoor_28": dict(_OUTDOOR, aspirazione=_t(7), scarico=_t(4, -20, 150)),     # su questa pdc lo scarico e' nel byte 4 (il 5 e' sempre 255)
-    "outdoor_18": dict(_OUTDOOR),
-    "indoor_31": {
-        "ritorno": _t(2),
-        "mandata": _t(3),
-        "portata": _portata31(),
-        "vel_pompa": _u8(8, "%"),
-        "acs_ciclo": _t(27),
-    },
-    "indoor_36": {
-        "ritorno": _t(2),
-        "mandata": _t(3),
-        "portata": _portata31(),   # come il formato a 31 byte (guida Dwellsee: byte 6-7, 16 bit)
-        "vel_pompa": _u8(8, "%"),
-    },
-    "indoor_24": {
-        "evap_ingresso": _t(0),
-        "evap_uscita": _t(1),
-        "ritorno": _t(2),
-        "portata": _u8(7, "L/min", 1, 0, 60),
-        "vel_pompa": _u8(8, "%"),
-    },
-}
-
-_TIPI_CAMPO = {"u8": (1, False), "s8": (1, True), "u16": (2, False), "s16": (2, True)}
-
-
-def decodifica_ciclo(tipo, hexstr, mappa):
-    """tipo = 'indoor' | 'outdoor'.  Restituisce (layout, {nome: valore}, problema)."""
-    try:
-        b = bytes.fromhex(hexstr)
-    except (ValueError, TypeError):
-        return None, {}, "dati esadecimali non validi"
-    chiave = f"{tipo}_{len(b)}"
-    campi = mappa.get(chiave)
-    if not isinstance(campi, dict):
-        return None, {}, f"formato sconosciuto: {tipo} di {len(b)} byte"
-    out = {}
-    for nome, c in campi.items():
-        if nome.startswith("_") or not isinstance(c, dict) or not c.get("attivo", True):
-            continue
-        try:
-            n, con_segno = _TIPI_CAMPO[c.get("tipo", "u8")]
-            i = int(c["byte"])
-            if i + n > len(b):
-                continue
-            grezzo = int.from_bytes(b[i:i + n], "big", signed=con_segno)
-            if grezzo in c.get("nulli", []):
-                continue
-            val = round((grezzo + c.get("offset", 0)) * c.get("scala", 1), 3)
-            if c.get("min") is not None and val < c["min"]:
-                continue
-            if c.get("max") is not None and val > c["max"]:
-                continue
-            out[nome] = val
-        except (KeyError, ValueError, TypeError):
-            continue
-    return chiave, out, None
+def ritardata(storia, t):
+    return bool(FONTI.get(fonte_in(storia, t), {}).get("ritardata"))
 
 
 # ==========================================================================
@@ -232,7 +156,7 @@ def http_json(metodo, url, headers=None, dati=None, timeout=30):
         raw, code = e.read().decode("utf-8", "replace"), e.code
     except (URLError, OSError) as e:  # include timeout e connessione rifiutata
         motivo = getattr(e, "reason", e)
-        raise ErroreAPI("rete", 0, f"rete non raggiungibile: {motivo}")
+        raise ErroreAPI("rete", 0, f"rete non raggiungibile: {motivo}") from e
     try:
         return code, (json.loads(raw) if raw.strip() else {})
     except ValueError:
@@ -263,7 +187,7 @@ TEMPLATE = {
         "indirizzo_pubblico": "",      # es. https://pdc.esempio.it: dove il pannello si raggiunge da internet (dietro un reverse proxy)
         "host": "0.0.0.0",
         "porta_lock": 7099,
-        "intervallo_pdc_secondi": 60,
+        "fonte": "",                   # da dove arrivano i dati della pompa: il nome di una cartella di sorgenti/fonti
         "intervallo_netatmo_secondi": 120,
         "database": "dati/pdc.db",
         "sessione_giorni": 30,
@@ -298,18 +222,6 @@ TEMPLATE = {
         "utente": "", "password": "", "password_hash": "",
         "chiave_proxy": "",      # facoltativa (almeno 32 caratteri): login gia' fatto dal reverse proxy, vedi accesso_dal_proxy()
     },
-    "smartthings": {
-        "device_id": "",
-        "pat": "",
-        "oauth": {"client_id": "", "client_secret": "", "access_token": "",
-                  "refresh_token": "", "expires_at": 0},
-        "refresh": {
-            "_nota": "Facoltativo. SmartThings consegna i dati del compressore con 4-5 minuti di ritardo. Con 'attivo' il pannello, "
-                     "SOLO mentre la pompa lavora, le chiede di aggiornarsi (comando 'refresh') ogni 'ogni_secondi' secondi. "
-                     "Non cambia nessuna impostazione della pompa; serve il permesso di comando del token (x:devices:*).",
-            "attivo": False, "ogni_secondi": 60,
-        },
-    },
     "netatmo": {"client_id": "", "client_secret": "", "access_token": "", "refresh_token": "",
                 "expires_at": 0, "home_id": "", "room_id": "",
                 "webhook_attivo": True, "webhook_segreto": ""},
@@ -321,12 +233,15 @@ TEMPLATE = {
     "telegram": {},        # riempito sotto da TELEGRAM_DEFAULT (parte Telegram)
     "allarmi": {},         # idem da ALLARMI_DEFAULT
     "plugin": {},          # una sottosezione per plugin (cartella plugin): {"nome": {"attivo": false, ...}}
-    "mappa_ciclo": MAPPA_CICLO_DEFAULT,
 }
 
 
 def aggiungi_default_pezzi():
-    """I valori predefiniti di Telegram e allarmi sono definiti nella loro parte del file."""
+    """I valori predefiniti di Telegram e allarmi sono definiti nella loro parte del file; quelli delle fonti nel loro conf."""
+    TEMPLATE["generale"]["fonte"] = fonte_predefinita()
+    for f in FONTI.values():
+        for k, v in f.get("config", {}).items():
+            TEMPLATE.setdefault(k, {}).update(copy.deepcopy(v))
     TEMPLATE["telegram"] = copy.deepcopy(TELEGRAM_DEFAULT)
     TEMPLATE["allarmi"] = copy.deepcopy(ALLARMI_DEFAULT)
 
@@ -397,21 +312,13 @@ class Config:
                     dove[percorso[-1]] = nuovo[percorso[-1]]
                     mod = True
             return mod
-        def rinnova_portata(raw):
-            """La portata del formato a 31 byte si legge dai byte 6-7 (16 bit), non dal solo byte 7: si aggiorna SOLO se nel file
-            c'e' ancora identica la vecchia definizione (se l'hai cambiata a mano non si tocca)."""
-            vecchia = {"byte": 7, "tipo": "u8", "offset": 0, "scala": 0.1, "min": 0, "max": 60,
-                       "nulli": [255], "unita": "L/min", "attivo": True}
-            ind = (raw.get("mappa_ciclo") or {}).get("indoor_31") if isinstance(raw.get("mappa_ciclo"), dict) else None
-            if isinstance(ind, dict) and ind.get("portata") == vecchia:
-                ind["portata"] = _portata31()
-                return True
-            return False
         with self.lock:
             raw = self._raw()
             mod = rec(raw, TEMPLATE)
             mod = rinnova(raw) or mod
-            mod = rinnova_portata(raw) or mod
+            for f in FONTI.values():
+                if "migra_config" in f:
+                    mod = f["migra_config"](raw) or mod
             if mod:
                 self._scrivi(raw)
                 return True
@@ -425,9 +332,9 @@ class Config:
         try:
             return json.loads(self.path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
-            raise ErroreConfig(f"Manca {self.path.name}")
+            raise ErroreConfig(f"Manca {self.path.name}") from None
         except ValueError as e:
-            raise ErroreConfig(f"{self.path.name} non e' un JSON valido ({e}). Controlla virgole e virgolette.")
+            raise ErroreConfig(f"{self.path.name} non e' un JSON valido ({e}). Controlla virgole e virgolette.") from e
 
     def leggi(self):
         with self.lock:
@@ -486,6 +393,7 @@ class DB:
     HEARTBEAT = 900  # le grandezze "lente" (setpoint...) si risalvano se invariate dopo 15 min
 
     def __init__(self, path):
+        self._storia = None
         self.path = str(path)
         self.lock = threading.RLock()
         try:
@@ -577,26 +485,33 @@ class DB:
         return cambiati
 
     def ultimi(self):
+        dal = self.cambio_fonte()
         with closing(self._c()) as c:
-            return c.execute("SELECT serie, ts, num, txt FROM ultimo ORDER BY serie").fetchall()
+            righe = c.execute("SELECT serie, ts, num, txt FROM ultimo ORDER BY serie").fetchall()
+        return [r for r in righe if r[1] >= dal or not r[0].startswith(SERIE_POMPA)]
+
+    def storia_fonte(self):
+        """[[istante, fonte]]. Cambia solo all'avvio (annota_fonte), quindi si legge una volta."""
+        if self._storia is None:
+            self._storia = json.loads(self.meta_get("fonte_storia") or "[]")
+        return self._storia
+
+    def cambio_fonte(self):
+        """Istante dell'ultimo cambio di fonte (0 se non si e' mai cambiato)."""
+        storia = self.storia_fonte()
+        return storia[-1][0] if len(storia) > 1 else 0
+
+    def annota_fonte(self, fonte):
+        """Aggiunge alla storia la fonte in uso, se e' cambiata."""
+        storia = self.storia_fonte()
+        if not storia or storia[-1][1] != fonte:
+            log.info("Fonte dei dati: %s", f"cambiata da {storia[-1][1]} a {fonte}" if storia else fonte)
+            self._storia = storia + [[int(time.time()), fonte]]
+            self.meta_set("fonte_storia", json.dumps(self._storia))
 
     def ultimi_dict(self):
         """{serie: (serie, ts, num, txt)}: l'ultimo valore di ogni serie."""
         return {r[0]: r for r in self.ultimi()}
-
-    def ridecodifica(self, mappa):
-        with self.lock, closing(self._c()) as c, c:
-            c.execute("DELETE FROM misure WHERE serie LIKE 'ciclo.%'")
-            c.execute("DELETE FROM ultimo WHERE serie LIKE 'ciclo.%'")
-            righe = c.execute("SELECT tipo, ts, hex FROM ciclo ORDER BY ts").fetchall()
-            n = 0
-            for tipo, ts, hx in righe:
-                _, valori, _ = decodifica_ciclo(tipo, hx, mappa)
-                for nome, v in valori.items():
-                    c.execute("INSERT OR REPLACE INTO misure VALUES(?,?,?)", (f"ciclo.{nome}", ts, v))
-                    self._upsert_ultimo(c, f"ciclo.{nome}", ts, v, None)
-                    n += 1
-            return len(righe), n
 
     # --- meta ---
     def meta_get(self, k, default=None):
@@ -678,10 +593,6 @@ def _ore_locali(lt, giorni=0, ore=0):
     return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + giorni, ore, 0, 0, 0, 0, -1)))
 
 
-def _basic(cid, secret):
-    return "Basic " + base64.b64encode(f"{cid}:{secret}".encode()).decode()
-
-
 class _TokenOAuth:
     """Parte comune dei token: un rinnovo OAuth con refresh token. Il refresh token e' MONOUSO: la risposta si salva SUBITO
     in config.json, altrimenti se si perde bisogna rifare l'autorizzazione."""
@@ -717,50 +628,6 @@ class _TokenOAuth:
         return js["access_token"]
 
 
-class TokenST(_TokenOAuth):
-    """Token SmartThings: OAuth (si rinnova da solo) oppure PAT (24 ore, incollato a mano)."""
-
-    def __init__(self, cfg, db):
-        super().__init__(cfg)
-        self.db = db
-
-    def usa_pat(self):
-        oa = self.cfg.leggi()["smartthings"]["oauth"]
-        return not (oa.get("client_id") and oa.get("client_secret") and oa.get("refresh_token"))
-
-    def get(self):
-        with self.lock:
-            c = self.cfg.leggi()["smartthings"]
-            oa = c["oauth"]
-            if not self.usa_pat():
-                if (not self.forza and oa.get("access_token")
-                        and time.time() < float(oa.get("expires_at") or 0) - 300):
-                    return oa["access_token"]
-                return self._rinnova(oa)
-            pat = (c.get("pat") or "").strip()
-            if not pat or pat.startswith("your-"):
-                raise ErroreConfig("SmartThings: manca il token. Incolla il token personale in config.json "
-                                   "(smartthings -> pat) oppure configura OAuth.")
-            h = hashlib.sha256(pat.encode()).hexdigest()[:16]
-            if self.db.meta_get("st_pat_hash") != h:  # token nuovo: parte il conto delle 24 ore
-                self.db.meta_set("st_pat_hash", h)
-                self.db.meta_set("st_pat_ts", int(time.time()))
-            return pat
-
-    def eta_pat_ore(self):
-        t = self.db.meta_get("st_pat_ts")
-        return (time.time() - float(t)) / 3600 if t else None
-
-    def _rinnova(self, oa):
-        return self._rinnova_oauth(
-            "SmartThings", ST_BASE + "/oauth/token",
-            {"Authorization": _basic(oa["client_id"], oa["client_secret"]),
-             "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-            {"grant_type": "refresh_token", "client_id": oa["client_id"], "refresh_token": oa["refresh_token"]},
-            "SmartThings: il rinnovo del token OAuth e' stato rifiutato. Il refresh token e' scaduto o gia' usato: "
-            "rifai 'python pdc_strumenti.py st-oauth'.", 86400, ("smartthings", "oauth"))
-
-
 class TokenNT(_TokenOAuth):
     def get(self):
         with self.lock:
@@ -784,97 +651,8 @@ class TokenNT(_TokenOAuth):
 # ESTRAZIONE DEI VALORI
 # ==========================================================================
 
-def _v(status, comp, cap, attr):
-    try:
-        return status["components"][comp][cap][attr].get("value")
-    except (KeyError, TypeError, AttributeError):
-        return None
-
-
 def _num(x):
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
-
-
-def estrai_st(status, mappa, ts):
-    """Stato SmartThings -> Rec. Nomi delle serie in italiano, stabili nel tempo."""
-    rec = Rec()
-
-    def n(serie, val, lento=False, t=None):
-        rec.agg_num(serie, t or ts, val, lento)
-
-    def s(serie, val):
-        if val is not None and val != "":
-            rec.stati[serie] = str(val).lower() if isinstance(val, bool) else str(val)
-
-    n("acs.temperatura", _v(status, "main", "temperatureMeasurement", "temperature"))
-    n("acs.setpoint", _v(status, "main", "thermostatCoolingSetpoint", "coolingSetpoint"), lento=True)
-    n("risc.acqua", _v(status, "INDOOR", "temperatureMeasurement", "temperature"))
-    n("risc.setpoint", _v(status, "INDOOR", "thermostatCoolingSetpoint", "coolingSetpoint"), lento=True)
-
-    pc = _v(status, "main", "powerConsumptionReport", "powerConsumption")
-    if isinstance(pc, dict):
-        fine = iso_a_epoch(pc.get("end")) or ts
-        inizio = iso_a_epoch(pc.get("start"))
-        kw = _num(pc.get("power"))
-        if kw is not None:
-            n("pot.watt", kw * 1000, t=fine)  # 'power' e' in kW
-        n("en.totale_wh", pc.get("energy"), t=fine)
-        n("en.delta_wh", pc.get("deltaEnergy"), t=fine)
-        if inizio:
-            n("en.finestra_s", fine - inizio, t=fine)
-
-    s("pdc.acceso", _v(status, "main", "switch", "switch"))
-    s("risc.acceso", _v(status, "INDOOR", "switch", "switch"))
-    s("pdc.modo", _v(status, "main", "airConditionerMode", "airConditionerMode"))
-    s("risc.modo", _v(status, "INDOOR", "airConditionerMode", "airConditionerMode"))
-    s("pdc.valvola", _v(status, "main", "samsungce.ehsDiverterValve", "position"))
-    s("pdc.sbrinamento", _v(status, "INDOOR", "samsungce.ehsDefrostMode", "status"))
-    s("pdc.resistenza", _v(status, "main", "samsungce.ehsBoosterHeater", "status"))
-    s("pdc.riferimento_temp", _v(status, "INDOOR", "samsungce.ehsTemperatureReference", "temperatureReference"))
-
-    # identita' e versioni (pagina Dispositivi): cambiano di rado, la tabella "stati" ne tiene lo storico
-    def ocf(k):
-        return _v(status, "main", "ocf", k)
-
-    def ident(k):
-        return _v(status, "main", "samsungce.deviceIdentification", k)
-    s("info.pdc.firmware", ocf("mnfv"))
-    s("info.pdc.modello", ocf("mnmo"))
-    s("info.pdc.nome", ocf("n"))
-    s("info.pdc.id_ocf", ocf("di"))
-    s("info.pdc.vid", ocf("vid"))
-    s("info.pdc.piattaforma", " ".join(x for x in (ocf("mnos"), ocf("mnpv")) if x))
-    s("info.pdc.binary", ident("binaryId"))
-    s("info.pdc.descrizione", ident("description"))
-    s("info.pdc.anno", ident("releaseYear"))
-    s("info.pdc.seriale", ident("serialNumber"))
-    s("info.pdc.driver", _v(status, "main", "samsungce.driverVersion", "versionNumber"))
-    versioni = _v(status, "main", "samsungce.softwareVersion", "versions")
-    if isinstance(versioni, list) and versioni:
-        s("info.pdc.versioni", json.dumps([[x.get("swType"), x.get("versionNumber"), x.get("description")]
-                                           for x in versioni if isinstance(x, dict)], ensure_ascii=False))
-    s("info.pdc.aggiornamento", _v(status, "main", "samsungce.softwareUpdate", "newVersionAvailable"))
-
-    fsv = _v(status, "main", "samsungce.ehsFsvSettings", "fsvSettings")
-    if isinstance(fsv, list):
-        for f in fsv:
-            if isinstance(f, dict) and f.get("id") is not None and f.get("value") is not None:
-                s(f"fsv.{f['id']}", f["value"])
-
-    for tipo in ("outdoor", "indoor"):
-        campioni = _v(status, "main", "samsungce.ehsCycleData", tipo)
-        for cmp_ in campioni if isinstance(campioni, list) else []:
-            t = iso_a_epoch(cmp_.get("timestamp")) if isinstance(cmp_, dict) else None
-            hx = cmp_.get("data") if isinstance(cmp_, dict) else None
-            if not t or not hx:
-                continue
-            rec.ciclo.append((tipo, t, hx))
-            _, valori, problema = decodifica_ciclo(tipo, hx, mappa)
-            if problema:
-                rec.problemi.append(problema)
-            for nome, v in valori.items():
-                rec.num.append((f"ciclo.{nome}", t, v, False))
-    return rec
 
 
 def estrai_netatmo(js, room_id, ts):
@@ -978,7 +756,7 @@ def estrai_netatmo_casa(js):
 # RACCOLTA DATI (un thread per servizio: se uno si rompe l'altro continua)
 # ==========================================================================
 
-NOMI = {"st": "SmartThings", "nt": "Netatmo"}
+NOMI = {"nt": "Netatmo"}     # le fonti della pompa aggiungono il loro
 SOGLIA_ERRORI = {"auth": 1, "pagamento": 1}  # gli altri errori: 3 di fila prima di segnalare
 
 
@@ -990,6 +768,14 @@ class Raccoglitore(threading.Thread):
         self.sveglia = threading.Event()  # "rileggi subito" (dopo un comando)
         self.errori = 0
         self.stato = {"ultimo_ok": None, "ultimo_errore": None, "messaggio": None}
+        self.conto = {"dal": time.time(), "ok": 0, "errori": 0, "cambiati": 0}     # per il riassunto orario nel registro
+
+    def _riassunto(self):
+        """Una riga all'ora nel registro: basta a vedere se una fonte legge poco, fallisce spesso o ha smesso di cambiare."""
+        c = self.conto
+        if time.time() - c["dal"] >= 3600:
+            log.info("%s: nell'ultima ora %d letture riuscite, %d fallite, %d valori cambiati", NOMI[self.sigla], c["ok"], c["errori"], c["cambiati"])
+            self.conto = {"dal": time.time(), "ok": 0, "errori": 0, "cambiati": 0}
 
     def intervallo(self):
         raise NotImplementedError
@@ -1002,7 +788,11 @@ class Raccoglitore(threading.Thread):
         ev, s = self.app.eventi, self.sigla
         try:
             cambiati = self.passo()
+            if self.stato["messaggio"]:
+                log.info("%s: di nuovo regolare", NOMI[s])
             self.errori = 0
+            self.conto["ok"] += 1
+            self.conto["cambiati"] += len(cambiati or ())
             self.stato.update(ultimo_ok=int(time.time()), messaggio=None)
             ev.chiudi_prefisso(f"{s}_conn_")
             ev.chiudi(f"{s}_config")
@@ -1040,193 +830,13 @@ class Raccoglitore(threading.Thread):
                 log.exception("errore grave in %s (il database e' scrivibile?); riprovo tra poco", NOMI[self.sigla])
                 self.stato.update(ultimo_errore=int(time.time()), messaggio="Errore grave: controlla spazio su disco e registro")
                 attesa = 120
+            if self.stato["messaggio"]:
+                self.conto["errori"] += 1
+            self._riassunto()
             fine = time.time() + attesa
             while not self.fermo.is_set() and not self.sveglia.is_set() and time.time() < fine:
                 self.fermo.wait(1)
             self.sveglia.clear()
-
-
-class ServizioST(Raccoglitore):
-    def __init__(self, app):
-        super().__init__(app, "st")
-        self.ult_info = 0          # ultima lettura dei dati di info del dispositivo
-        self.passi = 0
-        self.offline = 0
-        # stato del "refresh" (vedi _refresh): lo legge la Dashboard
-        self.refresh_info = {"stato": "spento", "inviati": 0, "ultimo": None, "messaggio": None, "bloccato_fino": 0}
-
-    def intervallo(self):
-        # SmartThings concede circa 12 richieste/minuto: sotto i 20 secondi non scendiamo
-        return max(20, int(self.app.cfg.leggi()["generale"]["intervallo_pdc_secondi"]))
-
-    def _get(self, path):
-        for tentativo in (1, 2):
-            token = self.app.token_st.get()
-            code, js = http_json("GET", ST_API + path,
-                                 {"Authorization": "Bearer " + token, "Accept": "application/json"})
-            if code == 401 and tentativo == 1 and not self.app.token_st.usa_pat():
-                self.app.token_st.invalida()
-                continue
-            if code >= 400:
-                raise classifica("SmartThings", code, js)
-            return js
-
-    def _trova_device(self):
-        items = self._get("/devices").get("items", [])
-        ehs = [d for d in items if any(
-            c.get("id", "").startswith("samsungce.ehs")
-            for comp in d.get("components", []) for c in comp.get("capabilities", []))]
-        if len(ehs) != 1:
-            elenco = ", ".join(f"{d.get('label') or d.get('name')} ({d['deviceId']})" for d in items)
-            raise ErroreConfig("SmartThings: non riesco a capire quale sia la PdC. Scrivi il device_id in "
-                               "config.json (smartthings -> device_id). Dispositivi: " + elenco)
-        dev = ehs[0]["deviceId"]
-        self.app.cfg.aggiorna(lambda raw: raw.setdefault("smartthings", {}).update(device_id=dev))
-        log.info("PdC trovata e salvata in config.json")
-        return dev
-
-    def passo(self):
-        cfg = self.app.cfg.leggi()
-        dev = cfg["smartthings"]["device_id"] or self._trova_device()
-        status = self._get(f"/devices/{dev}/status")
-        ts = int(time.time())
-        rec = estrai_st(status, cfg["mappa_ciclo"], ts)
-        cambiati = self.app.db.salva(rec, ts)
-        self._misura_ritardo(rec, ts)
-        if rec.problemi:
-            self.app.eventi.apri("st_ciclo_formato", "Formato dei dati ciclo non riconosciuto "
-                                 f"({rec.problemi[0]}): forse un aggiornamento della PdC. Fammi vedere "
-                                 "diagnostica.json.", "avviso")
-        elif rec.ciclo:
-            self.app.eventi.chiudi("st_ciclo_formato")
-        if self.passi % 5 == 0:
-            self._salute(dev, ts)
-        if time.time() - self.ult_info > 3600:
-            self.ult_info = time.time()
-            self._info_dispositivo(dev, ts)
-        self.passi += 1
-        self._controlla_pat()
-        try:
-            self._refresh(dev, ts)
-        except Exception:   # e' un extra: non deve mai rovinare la lettura normale
-            log.exception("refresh: errore inatteso (ignorato)")
-        return cambiati
-
-    def _pdc_lavora(self, ts):
-        """La pompa sta lavorando (o sta per partire / appena finito)? Si guarda solo cio' che e' gia' nel database:
-        compressore in marcia in un campione recente, Smarther che chiede calore, acqua dell'impianto che si muove."""
-        with closing(self.app.db._c()) as c:
-            def ultimo(serie, da):
-                r = c.execute("SELECT valore FROM misure WHERE serie=? AND ts>=? ORDER BY ts DESC LIMIT 1", (serie, da)).fetchone()
-                return r[0] if r else None
-            hz = ultimo("ciclo.freq_compressore", ts - 900)
-            if hz is not None and hz > 0:
-                return True
-            if ultimo("casa.richiesta_calore", ts - 300) == 1.0:
-                return True
-            acqua = [v for (v,) in c.execute("SELECT valore FROM misure WHERE serie='risc.acqua' AND ts>=?", (ts - 420,))]
-        return len(acqua) >= 3 and max(acqua) - min(acqua) >= 1.5
-
-    def _refresh(self, dev, ts):
-        """Se attivato in config.json (smartthings.refresh), mentre la pompa lavora manda ogni N secondi il comando 'refresh':
-        la pdc consegna subito i campioni del ciclo che ha (dalle prove: 4 volte su 7 entro 10 secondi, a volte freschi, a volte
-        arretrati). Subito dopo si rilegge. Se il token non ha il permesso di comando, o SmartThings protesta, si smette per un po'."""
-        info = self.refresh_info
-        cfg = (self.app.cfg.leggi()["smartthings"].get("refresh")) or {}
-        if not cfg.get("attivo"):
-            info.update(stato="spento", messaggio=None)
-            return
-        if info["bloccato_fino"] > ts:
-            return
-        ogni = max(30, int(cfg.get("ogni_secondi") or 60))
-        if info["ultimo"] and ts - info["ultimo"] < ogni - 5:
-            return
-        if not self._pdc_lavora(ts):
-            info.update(stato="a riposo", messaggio=None)
-            return
-        corpo = json.dumps({"commands": [{"component": "main", "capability": "refresh", "command": "refresh"}]}).encode()
-        try:
-            token = self.app.token_st.get()
-            code, js = http_json("POST", f"{ST_API}/devices/{dev}/commands",
-                                 {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                                  "Accept": "application/json"}, corpo)
-        except Exception as e:
-            info.update(stato="errore", messaggio=str(e)[:120], bloccato_fino=ts + 300)
-            return
-        if code == 401 and not self.app.token_st.usa_pat():
-            self.app.token_st.invalida()
-            info.update(stato="errore", bloccato_fino=ts + 120, messaggio="token SmartThings da rinnovare, riprovo")
-        elif code in (401, 403):
-            info.update(stato="permesso", bloccato_fino=ts + 3600,
-                        messaggio="il token SmartThings non ha il permesso di comando (x:devices:*)")
-            log.warning("refresh: %s; riprovo tra un'ora", info["messaggio"])
-        elif code == 429:
-            info.update(stato="errore", bloccato_fino=ts + 300, messaggio="troppe richieste a SmartThings")
-        elif code >= 400:
-            info.update(stato="errore", bloccato_fino=ts + 300, messaggio=f"SmartThings ha risposto {code}")
-        else:
-            info.update(stato="attivo", ultimo=ts, messaggio=None, inviati=info["inviati"] + 1)
-            t = threading.Timer(12, self.sveglia.set)   # i dati arrivano in ~10 secondi: rileggi subito dopo
-            t.daemon = True
-            t.start()
-
-    def _misura_ritardo(self, rec, ts):
-        """Diagnostica: quanto e' vecchio il campione del ciclo quando ARRIVA (serie diag.ritardo_ciclo, in secondi)."""
-        try:
-            if not rec.ciclo:
-                return
-            camp = max(t for _, t, _ in rec.ciclo)
-            ultimo = float(self.app.db.meta_get("ciclo_ultimo_ts", 0) or 0)
-            if camp > ultimo:
-                r = Rec()
-                r.num.append(("diag.ritardo_ciclo", ts, float(max(0, ts - camp)), False))
-                self.app.db.salva(r, ts)
-                self.app.db.meta_set("ciclo_ultimo_ts", int(camp))
-        except Exception:
-            log.exception("misura del ritardo non riuscita")
-
-    def _info_dispositivo(self, dev, ts):
-        """Dati di registrazione della pompa su SmartThings (non stanno nello 'status'). Sono accessori: se falliscono
-        non e' un problema."""
-        try:
-            d = self._get(f"/devices/{dev}")
-        except ErroreAPI:
-            return
-        rec = Rec()
-        reg = iso_a_epoch(d.get("createTime")) if isinstance(d, dict) else None
-        if reg:
-            rec.stati["info.pdc.registrata"] = str(reg)
-        if isinstance(d, dict) and d.get("deviceTypeName"):
-            rec.stati["info.pdc.tipo"] = str(d["deviceTypeName"])
-        if rec.stati:
-            self.app.db.salva(rec, ts)
-
-    def _salute(self, dev, ts):
-        try:
-            stato = str(self._get(f"/devices/{dev}/health").get("state", "")).upper()
-        except ErroreAPI:
-            return  # se e' un problema vero lo vede gia' la lettura principale
-        rec = Rec()
-        rec.stati["pdc.salute"] = stato.lower()
-        self.app.db.salva(rec, ts)
-        self.offline = 0 if stato == "ONLINE" else self.offline + 1
-        if self.offline >= 2:
-            self.app.eventi.apri("st_pdc_offline", "SmartThings non raggiunge la pompa di calore "
-                                 "(Wi-Fi, router o modulo di comunicazione).", "errore")
-        elif self.offline == 0:
-            self.app.eventi.chiudi("st_pdc_offline")
-
-    def _controlla_pat(self):
-        if not self.app.token_st.usa_pat():
-            self.app.eventi.chiudi("st_pat")
-            return
-        eta = self.app.token_st.eta_pat_ore()
-        if eta is not None and eta > 22:
-            self.app.eventi.apri("st_pat", "Il token personale SmartThings ha oltre 22 ore (dura 24): sta per "
-                                 "scadere. Generane uno nuovo su account.smartthings.com/tokens e incollalo in "
-                                 "config.json.", "avviso")
-        else:
-            self.app.eventi.chiudi("st_pat")
 
 
 WH_LETTURA_REALE = 15 * 60     # con i webhook attivi lo Smarther si legge "davvero" solo ogni 15 minuti
@@ -1604,9 +1214,26 @@ class App:
         self.diffusione = Diffusione()  # tempo reale verso le pagine aperte (definita nella parte web)
         self.eventi = Eventi(self.db)
         self.bus = []  # funzioni f(serie_cambiate): il tempo reale del pezzo 2 si aggancia qui
-        self.token_st = TokenST(self.cfg, self.db)
         self.token_nt = TokenNT(self.cfg)
-        self.servizi = [] if demo else [ServizioST(self), ServizioNT(self)]
+        self.fonte_id = c["generale"]["fonte"]
+        if self.fonte_id not in FONTI:
+            log.warning("fonte dei dati «%s» sconosciuta: uso %s", self.fonte_id, fonte_predefinita())
+            self.fonte_id = fonte_predefinita()
+        self.fonte = FONTI[self.fonte_id]
+        if "prepara" in self.fonte:
+            self.fonte["prepara"](self)
+        lettore = self.fonte.get("lettore")
+        self.servizi = [] if demo else ([lettore(self)] if lettore else []) + [ServizioNT(self)]
+        if not demo:
+            self._annota_fonte()
+
+    def _annota_fonte(self):
+        """Tiene la storia dei cambi di fonte (dice da dove arrivano i dati di ogni periodo) e chiude gli avvisi rimasti
+        aperti dalle fonti spente."""
+        self.db.annota_fonte(self.fonte_id)
+        for nome, f in FONTI.items():
+            if nome != self.fonte_id and "sigla" in f:
+                self.eventi.chiudi_prefisso(f["sigla"] + "_")
 
     def notifica(self, cambiati):
         """Avvisa chi ascolta i dati nuovi (tempo reale delle pagine, ecc.): l'errore di uno non ferma gli altri."""
@@ -1619,7 +1246,11 @@ class App:
     def intervallo_pdc(self):
         if self.demo:
             return 300
-        return max(20, int(self.cfg.leggi()["generale"]["intervallo_pdc_secondi"]))
+        tempi = self.fonte["tempi"]
+        v = self.cfg.leggi()
+        for k in tempi.get("intervallo_config", []):
+            v = v[k]
+        return max(20, int(v if "intervallo_config" in tempi else tempi["intervallo"]))
 
     def blocca_istanza(self):
         """Una sola copia alla volta: il refresh token e' monouso, due copie lo brucerebbero."""
@@ -1648,6 +1279,967 @@ class App:
             s.fermo.set()
 
 
+#@@PARTE fonte_esp32@@
+FONTI['esp32'] = {'nome': 'ESP32',
+ 'ritardata': False,
+ 'sigla': 'esp',
+ 'attese': ['acs.temperatura',
+            'risc.acqua',
+            'pot.watt',
+            'en.totale_wh',
+            'ciclo.freq_compressore',
+            'ciclo.mandata',
+            'ciclo.ritorno',
+            'ciclo.portata',
+            'ciclo.esterna',
+            'en.calore_wh',
+            'risc.mandata_obiettivo'],
+ '_nota_tempi': 'Da confermare coi dati veri: il programma ESP manda ogni 10 secondi i valori cambiati. Serie col dato '
+                'vero: en.calore_wh = 0x4427, en.totale_wh = 0x8416, pot.watt = 0x8415, risc.mandata_obiettivo = '
+                '0x427F (da confrontare con 0x4247).',
+ 'tempi': {'passo': 60, 'campione': 10, 'buco': 300, 'intervallo': 60}}
+#@@PARTE fonte_smartthings@@
+FONTI['smartthings'] = {'nome': 'SmartThings',
+ 'predefinita': True,
+ 'ritardata': True,
+ 'sigla': 'st',
+ 'attese': ['acs.temperatura',
+            'risc.acqua',
+            'pot.watt',
+            'en.totale_wh',
+            'ciclo.freq_compressore',
+            'ciclo.mandata',
+            'ciclo.ritorno',
+            'ciclo.portata',
+            'ciclo.esterna'],
+ 'tempi': {'passo': 300, 'campione': 120, 'buco': 900, 'intervallo_config': ['generale', 'intervallo_pdc_secondi']},
+ 'config': {'generale': {'intervallo_pdc_secondi': 60},
+            'smartthings': {'device_id': '',
+                            'pat': '',
+                            'oauth': {'client_id': '',
+                                      'client_secret': '',
+                                      'access_token': '',
+                                      'refresh_token': '',
+                                      'expires_at': 0},
+                            'refresh': {'_nota': 'Facoltativo. SmartThings consegna i dati del compressore con 4-5 '
+                                                 "minuti di ritardo. Con 'attivo' il pannello, SOLO mentre la pompa "
+                                                 "lavora, le chiede di aggiornarsi (comando 'refresh') ogni "
+                                                 "'ogni_secondi' secondi. Non cambia nessuna impostazione della pompa; "
+                                                 'serve il permesso di comando del token (x:devices:*).',
+                                        'attivo': False,
+                                        'ogni_secondi': 60}},
+            'mappa_ciclo': {'_nota': 'valore = (byte + offset) * scala. Fonte: guida di decodifica Dwellsee. Per '
+                                     'disattivare un campo metti "attivo": false. Dopo ogni modifica: python '
+                                     'pdc_pannello.py ridecodifica',
+                            'outdoor_28': {'freq_compressore': {'byte': 0,
+                                                                'tipo': 'u16',
+                                                                'offset': 0,
+                                                                'scala': 1,
+                                                                'min': 0,
+                                                                'max': 200,
+                                                                'nulli': [65535],
+                                                                'unita': 'Hz',
+                                                                'attivo': True},
+                                           'freq_target': {'byte': 2,
+                                                           'tipo': 'u16',
+                                                           'offset': 0,
+                                                           'scala': 1,
+                                                           'min': 0,
+                                                           'max': 200,
+                                                           'nulli': [65535],
+                                                           'unita': 'Hz',
+                                                           'attivo': True},
+                                           'scarico': {'byte': 4,
+                                                       'tipo': 'u8',
+                                                       'offset': -55,
+                                                       'scala': 1,
+                                                       'min': -20,
+                                                       'max': 150,
+                                                       'nulli': [5, 255],
+                                                       'unita': '°C',
+                                                       'attivo': True},
+                                           'evaporazione': {'byte': 6,
+                                                            'tipo': 'u8',
+                                                            'offset': -55,
+                                                            'scala': 1,
+                                                            'min': -20,
+                                                            'max': 100,
+                                                            'nulli': [5, 255],
+                                                            'unita': '°C',
+                                                            'attivo': True},
+                                           'esterna': {'byte': 8,
+                                                       'tipo': 'u8',
+                                                       'offset': -55,
+                                                       'scala': 1,
+                                                       'min': -40,
+                                                       'max': 60,
+                                                       'nulli': [5, 255],
+                                                       'unita': '°C',
+                                                       'attivo': True},
+                                           'aspirazione': {'byte': 7,
+                                                           'tipo': 'u8',
+                                                           'offset': -55,
+                                                           'scala': 1,
+                                                           'min': -20,
+                                                           'max': 100,
+                                                           'nulli': [5, 255],
+                                                           'unita': '°C',
+                                                           'attivo': True}},
+                            'outdoor_18': {'freq_compressore': {'byte': 0,
+                                                                'tipo': 'u16',
+                                                                'offset': 0,
+                                                                'scala': 1,
+                                                                'min': 0,
+                                                                'max': 200,
+                                                                'nulli': [65535],
+                                                                'unita': 'Hz',
+                                                                'attivo': True},
+                                           'freq_target': {'byte': 2,
+                                                           'tipo': 'u16',
+                                                           'offset': 0,
+                                                           'scala': 1,
+                                                           'min': 0,
+                                                           'max': 200,
+                                                           'nulli': [65535],
+                                                           'unita': 'Hz',
+                                                           'attivo': True},
+                                           'scarico': {'byte': 5,
+                                                       'tipo': 'u8',
+                                                       'offset': -55,
+                                                       'scala': 1,
+                                                       'min': -20,
+                                                       'max': 150,
+                                                       'nulli': [5, 255],
+                                                       'unita': '°C',
+                                                       'attivo': True},
+                                           'evaporazione': {'byte': 6,
+                                                            'tipo': 'u8',
+                                                            'offset': -55,
+                                                            'scala': 1,
+                                                            'min': -20,
+                                                            'max': 100,
+                                                            'nulli': [5, 255],
+                                                            'unita': '°C',
+                                                            'attivo': True},
+                                           'esterna': {'byte': 8,
+                                                       'tipo': 'u8',
+                                                       'offset': -55,
+                                                       'scala': 1,
+                                                       'min': -40,
+                                                       'max': 60,
+                                                       'nulli': [5, 255],
+                                                       'unita': '°C',
+                                                       'attivo': True}},
+                            'indoor_31': {'ritorno': {'byte': 2,
+                                                      'tipo': 'u8',
+                                                      'offset': -55,
+                                                      'scala': 1,
+                                                      'min': -20,
+                                                      'max': 100,
+                                                      'nulli': [5, 255],
+                                                      'unita': '°C',
+                                                      'attivo': True},
+                                          'mandata': {'byte': 3,
+                                                      'tipo': 'u8',
+                                                      'offset': -55,
+                                                      'scala': 1,
+                                                      'min': -20,
+                                                      'max': 100,
+                                                      'nulli': [5, 255],
+                                                      'unita': '°C',
+                                                      'attivo': True},
+                                          'portata': {'byte': 6,
+                                                      'tipo': 'u16',
+                                                      'offset': 0,
+                                                      'scala': 0.1,
+                                                      'min': 0,
+                                                      'max': 60,
+                                                      'nulli': [65535],
+                                                      'unita': 'L/min',
+                                                      'attivo': True},
+                                          'vel_pompa': {'byte': 8,
+                                                        'tipo': 'u8',
+                                                        'offset': 0,
+                                                        'scala': 1,
+                                                        'min': 0,
+                                                        'max': 100,
+                                                        'nulli': [255],
+                                                        'unita': '%',
+                                                        'attivo': True},
+                                          'acs_ciclo': {'byte': 27,
+                                                        'tipo': 'u8',
+                                                        'offset': -55,
+                                                        'scala': 1,
+                                                        'min': -20,
+                                                        'max': 100,
+                                                        'nulli': [5, 255],
+                                                        'unita': '°C',
+                                                        'attivo': True}},
+                            'indoor_36': {'ritorno': {'byte': 2,
+                                                      'tipo': 'u8',
+                                                      'offset': -55,
+                                                      'scala': 1,
+                                                      'min': -20,
+                                                      'max': 100,
+                                                      'nulli': [5, 255],
+                                                      'unita': '°C',
+                                                      'attivo': True},
+                                          'mandata': {'byte': 3,
+                                                      'tipo': 'u8',
+                                                      'offset': -55,
+                                                      'scala': 1,
+                                                      'min': -20,
+                                                      'max': 100,
+                                                      'nulli': [5, 255],
+                                                      'unita': '°C',
+                                                      'attivo': True},
+                                          'portata': {'byte': 6,
+                                                      'tipo': 'u16',
+                                                      'offset': 0,
+                                                      'scala': 0.1,
+                                                      'min': 0,
+                                                      'max': 60,
+                                                      'nulli': [65535],
+                                                      'unita': 'L/min',
+                                                      'attivo': True},
+                                          'vel_pompa': {'byte': 8,
+                                                        'tipo': 'u8',
+                                                        'offset': 0,
+                                                        'scala': 1,
+                                                        'min': 0,
+                                                        'max': 100,
+                                                        'nulli': [255],
+                                                        'unita': '%',
+                                                        'attivo': True}},
+                            'indoor_24': {'evap_ingresso': {'byte': 0,
+                                                            'tipo': 'u8',
+                                                            'offset': -55,
+                                                            'scala': 1,
+                                                            'min': -20,
+                                                            'max': 100,
+                                                            'nulli': [5, 255],
+                                                            'unita': '°C',
+                                                            'attivo': True},
+                                          'evap_uscita': {'byte': 1,
+                                                          'tipo': 'u8',
+                                                          'offset': -55,
+                                                          'scala': 1,
+                                                          'min': -20,
+                                                          'max': 100,
+                                                          'nulli': [5, 255],
+                                                          'unita': '°C',
+                                                          'attivo': True},
+                                          'ritorno': {'byte': 2,
+                                                      'tipo': 'u8',
+                                                      'offset': -55,
+                                                      'scala': 1,
+                                                      'min': -20,
+                                                      'max': 100,
+                                                      'nulli': [5, 255],
+                                                      'unita': '°C',
+                                                      'attivo': True},
+                                          'portata': {'byte': 7,
+                                                      'tipo': 'u8',
+                                                      'offset': 0,
+                                                      'scala': 1,
+                                                      'min': 0,
+                                                      'max': 60,
+                                                      'nulli': [255],
+                                                      'unita': 'L/min',
+                                                      'attivo': True},
+                                          'vel_pompa': {'byte': 8,
+                                                        'tipo': 'u8',
+                                                        'offset': 0,
+                                                        'scala': 1,
+                                                        'min': 0,
+                                                        'max': 100,
+                                                        'nulli': [255],
+                                                        'unita': '%',
+                                                        'attivo': True}}}},
+ 'numeri': {'acs.temperatura': ['main', 'temperatureMeasurement', 'temperature'],
+            'acs.setpoint': ['main', 'thermostatCoolingSetpoint', 'coolingSetpoint'],
+            'risc.acqua': ['INDOOR', 'temperatureMeasurement', 'temperature'],
+            'risc.setpoint': ['INDOOR', 'thermostatCoolingSetpoint', 'coolingSetpoint']},
+ 'lente': ['acs.setpoint', 'risc.setpoint'],
+ 'consumi': {'percorso': ['main', 'powerConsumptionReport', 'powerConsumption'],
+             'inizio': 'start',
+             'fine': 'end',
+             'kw': 'power',
+             'totale_wh': 'energy',
+             'delta_wh': 'deltaEnergy'},
+ 'stati': {'pdc.acceso': ['main', 'switch', 'switch'],
+           'risc.acceso': ['INDOOR', 'switch', 'switch'],
+           'pdc.modo': ['main', 'airConditionerMode', 'airConditionerMode'],
+           'risc.modo': ['INDOOR', 'airConditionerMode', 'airConditionerMode'],
+           'pdc.valvola': ['main', 'samsungce.ehsDiverterValve', 'position'],
+           'pdc.sbrinamento': ['INDOOR', 'samsungce.ehsDefrostMode', 'status'],
+           'pdc.resistenza': ['main', 'samsungce.ehsBoosterHeater', 'status'],
+           'pdc.riferimento_temp': ['INDOOR', 'samsungce.ehsTemperatureReference', 'temperatureReference'],
+           'info.pdc.firmware': ['main', 'ocf', 'mnfv'],
+           'info.pdc.modello': ['main', 'ocf', 'mnmo'],
+           'info.pdc.nome': ['main', 'ocf', 'n'],
+           'info.pdc.id_ocf': ['main', 'ocf', 'di'],
+           'info.pdc.vid': ['main', 'ocf', 'vid'],
+           'info.pdc.binary': ['main', 'samsungce.deviceIdentification', 'binaryId'],
+           'info.pdc.descrizione': ['main', 'samsungce.deviceIdentification', 'description'],
+           'info.pdc.anno': ['main', 'samsungce.deviceIdentification', 'releaseYear'],
+           'info.pdc.seriale': ['main', 'samsungce.deviceIdentification', 'serialNumber'],
+           'info.pdc.driver': ['main', 'samsungce.driverVersion', 'versionNumber'],
+           'info.pdc.aggiornamento': ['main', 'samsungce.softwareUpdate', 'newVersionAvailable']},
+ 'stati_uniti': {'info.pdc.piattaforma': [['main', 'ocf', 'mnos'], ['main', 'ocf', 'mnpv']]},
+ 'versioni': ['main', 'samsungce.softwareVersion', 'versions'],
+ 'fsv': ['main', 'samsungce.ehsFsvSettings', 'fsvSettings'],
+ 'ciclo': {'percorso': ['main', 'samsungce.ehsCycleData'], 'tipi': ['outdoor', 'indoor']},
+ 'interruttori': {'riscaldamento': 'INDOOR', 'acqua': 'main'},
+ 'fsv_capability': 'samsungce.ehsFsvSettings',
+ 'regolazioni': {'acs_setpoint': ['main', 'thermostatCoolingSetpoint', 'setCoolingSetpoint'],
+                 'acs_modo': ['main', 'airConditionerMode', 'setAirConditionerMode'],
+                 'pompa_modo': ['INDOOR', 'airConditionerMode', 'setAirConditionerMode']},
+ 'avvisi': {'st_conn_rete': 'Collegamento a SmartThings (internet)',
+            'st_conn_auth': 'Accesso a SmartThings (token)',
+            'st_conn_pagamento': 'Servizio SmartThings (piano a pagamento?)',
+            'st_conn_limite': 'Limite di richieste SmartThings',
+            'st_conn_server': 'Server SmartThings',
+            'st_conn_richiesta': 'Richiesta a SmartThings',
+            'st_config': 'Configurazione SmartThings',
+            'st_script': 'Script (lettura SmartThings)',
+            'st_pat': 'Token personale SmartThings',
+            'st_pdc_offline': 'Pompa di calore offline',
+            'st_ciclo_formato': 'Formato dei dati ciclo'},
+ 'avvisi_brevi': {'st_pdc_offline': 'Pompa di calore offline',
+                  'st_pat': 'Token SmartThings in scadenza',
+                  'st_ciclo_formato': 'Dati del ciclo in un formato nuovo'},
+ 'spiegano_silenzio': ['st_pdc_offline', 'st_config'],
+ 'testi_accesso': {'oauth': {'testo': 'OAuth',
+                             'cls': 'si',
+                             'stato': 'si rinnova da solo',
+                             'nota': 'token valido fino alle',
+                             'esteso': 'OAuth (si rinnova da solo)',
+                             'registro': 'OAuth'},
+                   'pat': {'testo': 'Token personale',
+                           'cls': 'no',
+                           'stato': 'dura 24 ore',
+                           'attivo': 'attivo da {ore} h su 24',
+                           'esteso': 'token personale PAT (24 ore)',
+                           'registro': 'token personale (PAT, 24 ore)'}},
+ 'impostazioni': [{'id': 'collegamenti',
+                   'titolo': 'SmartThings (pompa di calore)',
+                   'nota': 'I token che si rinnovano da soli (OAuth) non si modificano qui.',
+                   'campi': [{'chiave': 'smartthings.device_id',
+                              'tipo': 'testo',
+                              'et': 'ID della pompa di calore',
+                              'aiuto': ''},
+                             {'chiave': 'smartthings.pat',
+                              'tipo': 'segreto',
+                              'et': 'Token personale (PAT, dura 24 ore)',
+                              'aiuto': "Usato solo se l'OAuth non è configurato."},
+                             {'chiave': 'generale.intervallo_pdc_secondi',
+                              'tipo': 'int',
+                              'et': 'Leggi la pompa ogni (secondi)',
+                              'aiuto': 'Minimo 20.',
+                              'min': 20,
+                              'max': 3600}],
+                   'tab': 'collegamenti'},
+                  {'id': 'refresh',
+                   'titolo': 'Dati più freschi (refresh)',
+                   'nota': 'SmartThings consegna i dati del compressore con 4-5 minuti di ritardo. Con questa opzione, '
+                           'solo mentre la pompa lavora, il pannello le manda il comando «refresh» (non cambia nessuna '
+                           'impostazione) e a volte i dati arrivano molto prima. Serve il permesso di comando del '
+                           'token (x:devices:*). È una prova: migliora, non elimina il ritardo.',
+                   'campi': [{'chiave': 'smartthings.refresh.attivo',
+                              'tipo': 'bool',
+                              'et': 'Chiedi alla pompa di aggiornare i dati mentre lavora',
+                              'aiuto': ''},
+                             {'chiave': 'smartthings.refresh.ogni_secondi',
+                              'tipo': 'int',
+                              'et': 'Manda il refresh ogni (secondi)',
+                              'aiuto': 'Minimo 30, consigliato 60.',
+                              'min': 30,
+                              'max': 600}],
+                   'tab': 'collegamenti'}],
+ 'dispositivi': {'sotto': 'Samsung EHS · via SmartThings',
+                 'seriale_mancante': 'SmartThings non lo comunica.',
+                 'info.pdc.driver': 'Driver SmartThings',
+                 'id': 'ID SmartThings',
+                 'id_config': ['smartthings', 'device_id'],
+                 'registrata': 'Registrata su SmartThings'}}
+# ==========================================================================
+# FONTE SMARTTHINGS: tutto cio' che serve per leggere e comandare la pompa dal cloud Samsung
+# ==========================================================================
+# I dati (mappatura delle serie, codici dei comandi, decodifica del ciclo, testi, impostazioni) stanno in conf.json.
+
+ST = FONTI["smartthings"]
+ST_BASE = "https://api.smartthings.com"
+ST_API = ST_BASE + "/v1"
+
+
+# --------------------------------------------------------------------------
+# Decodifica dei dati ciclo (samsungce.ehsCycleData)
+# --------------------------------------------------------------------------
+# Fonte del layout: "Cycle Data Decoding Guide" di Dwellsee (reverse engineering, Samsung non lo documenta) + controllo
+# sui dati reali. Si sceglie dalla LUNGHEZZA del blob; valore = (byte + offset) * scala; un byte fra i "nulli" = dato non
+# disponibile (temperature: byte - 55). Sul formato a 31 byte la portata e' un numero a 16 bit (byte 6-7) in decimi di
+# L/min e sopra 60 e' un campione corrotto. Si corregge da config.json -> "mappa_ciclo" (poi: ridecodifica).
+
+
+
+_TIPI_CAMPO = {"u8": (1, False), "s8": (1, True), "u16": (2, False), "s16": (2, True)}
+
+
+def decodifica_ciclo(tipo, hexstr, mappa):
+    """tipo = 'indoor' | 'outdoor'.  Restituisce (layout, {nome: valore}, problema)."""
+    try:
+        b = bytes.fromhex(hexstr)
+    except (ValueError, TypeError):
+        return None, {}, "dati esadecimali non validi"
+    chiave = f"{tipo}_{len(b)}"
+    campi = mappa.get(chiave)
+    if not isinstance(campi, dict):
+        return None, {}, f"formato sconosciuto: {tipo} di {len(b)} byte"
+    out = {}
+    for nome, c in campi.items():
+        if nome.startswith("_") or not isinstance(c, dict) or not c.get("attivo", True):
+            continue
+        try:
+            n, con_segno = _TIPI_CAMPO[c.get("tipo", "u8")]
+            i = int(c["byte"])
+            if i + n > len(b):
+                continue
+            grezzo = int.from_bytes(b[i:i + n], "big", signed=con_segno)
+            if grezzo in c.get("nulli", []):
+                continue
+            val = round((grezzo + c.get("offset", 0)) * c.get("scala", 1), 3)
+            if c.get("min") is not None and val < c["min"]:
+                continue
+            if c.get("max") is not None and val > c["max"]:
+                continue
+            out[nome] = val
+        except (KeyError, ValueError, TypeError):
+            continue
+    return chiave, out, None
+
+
+def _basic(cid, secret):
+    return "Basic " + base64.b64encode(f"{cid}:{secret}".encode()).decode()
+
+
+class TokenST(_TokenOAuth):
+    """Token SmartThings: OAuth (si rinnova da solo) oppure PAT (24 ore, incollato a mano)."""
+
+    def __init__(self, cfg, db):
+        super().__init__(cfg)
+        self.db = db
+
+    def usa_pat(self):
+        oa = self.cfg.leggi()["smartthings"]["oauth"]
+        return not (oa.get("client_id") and oa.get("client_secret") and oa.get("refresh_token"))
+
+    def get(self):
+        with self.lock:
+            c = self.cfg.leggi()["smartthings"]
+            oa = c["oauth"]
+            if not self.usa_pat():
+                if (not self.forza and oa.get("access_token")
+                        and time.time() < float(oa.get("expires_at") or 0) - 300):
+                    return oa["access_token"]
+                return self._rinnova(oa)
+            pat = (c.get("pat") or "").strip()
+            if not pat or pat.startswith("your-"):
+                raise ErroreConfig("SmartThings: manca il token. Incolla il token personale in config.json "
+                                   "(smartthings -> pat) oppure configura OAuth.")
+            h = hashlib.sha256(pat.encode()).hexdigest()[:16]
+            if self.db.meta_get("st_pat_hash") != h:  # token nuovo: parte il conto delle 24 ore
+                self.db.meta_set("st_pat_hash", h)
+                self.db.meta_set("st_pat_ts", int(time.time()))
+            return pat
+
+    def eta_pat_ore(self):
+        t = self.db.meta_get("st_pat_ts")
+        return (time.time() - float(t)) / 3600 if t else None
+
+    def _rinnova(self, oa):
+        return self._rinnova_oauth(
+            "SmartThings", ST_BASE + "/oauth/token",
+            {"Authorization": _basic(oa["client_id"], oa["client_secret"]),
+             "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+            {"grant_type": "refresh_token", "client_id": oa["client_id"], "refresh_token": oa["refresh_token"]},
+            "SmartThings: il rinnovo del token OAuth e' stato rifiutato. Il refresh token e' scaduto o gia' usato: "
+            "rifai 'python pdc_strumenti.py st-oauth'.", 86400, ("smartthings", "oauth"))
+
+
+def _v(status, comp, cap, attr):
+    try:
+        return status["components"][comp][cap][attr].get("value")
+    except (KeyError, TypeError, AttributeError):
+        return None
+
+
+def estrai_st(status, mappa, ts):
+    """Stato SmartThings -> Rec, con le serie del pannello (quali e da dove: conf.json)."""
+    rec = Rec()
+
+    def v(percorso):
+        return _v(status, *percorso)
+
+    def s(serie, val):
+        if val is not None and val != "":
+            rec.stati[serie] = str(val).lower() if isinstance(val, bool) else str(val)
+
+    for serie, percorso in ST["numeri"].items():
+        rec.agg_num(serie, ts, v(percorso), serie in ST["lente"])
+
+    cc = ST["consumi"]
+    pc = v(cc["percorso"])
+    if isinstance(pc, dict):
+        fine = iso_a_epoch(pc.get(cc["fine"])) or ts
+        inizio = iso_a_epoch(pc.get(cc["inizio"]))
+        kw = _num(pc.get(cc["kw"]))
+        if kw is not None:
+            rec.agg_num("pot.watt", fine, kw * 1000)  # la potenza arriva in kW
+        rec.agg_num("en.totale_wh", fine, pc.get(cc["totale_wh"]))
+        rec.agg_num("en.delta_wh", fine, pc.get(cc["delta_wh"]))
+        if inizio:
+            rec.agg_num("en.finestra_s", fine, fine - inizio)
+
+    # stati, identita' e versioni (pagina Dispositivi): cambiano di rado, la tabella "stati" ne tiene lo storico
+    for serie, percorso in ST["stati"].items():
+        s(serie, v(percorso))
+    for serie, percorsi in ST["stati_uniti"].items():
+        s(serie, " ".join(x for x in map(v, percorsi) if x))
+    versioni = v(ST["versioni"])
+    if isinstance(versioni, list) and versioni:
+        s("info.pdc.versioni", json.dumps([[x.get("swType"), x.get("versionNumber"), x.get("description")]
+                                           for x in versioni if isinstance(x, dict)], ensure_ascii=False))
+
+    fsv = v(ST["fsv"])
+    if isinstance(fsv, list):
+        for f in fsv:
+            if isinstance(f, dict) and f.get("id") is not None and f.get("value") is not None:
+                s(f"fsv.{f['id']}", f["value"])
+
+    for tipo in ST["ciclo"]["tipi"]:
+        campioni = v(ST["ciclo"]["percorso"] + [tipo])
+        for cmp_ in campioni if isinstance(campioni, list) else []:
+            t = iso_a_epoch(cmp_.get("timestamp")) if isinstance(cmp_, dict) else None
+            hx = cmp_.get("data") if isinstance(cmp_, dict) else None
+            if not t or not hx:
+                continue
+            rec.ciclo.append((tipo, t, hx))
+            _, valori, problema = decodifica_ciclo(tipo, hx, mappa)
+            if problema:
+                rec.problemi.append(problema)
+            for nome, val in valori.items():
+                rec.num.append((f"ciclo.{nome}", t, val, False))
+    return rec
+
+
+class ServizioST(Raccoglitore):
+    def __init__(self, app):
+        super().__init__(app, "st")
+        self.ult_info = 0          # ultima lettura dei dati di info del dispositivo
+        self.passi = 0
+        self.offline = 0
+        # stato del "refresh" (vedi _refresh): lo legge la Dashboard
+        self.refresh_info = {"stato": "spento", "inviati": 0, "ultimo": None, "messaggio": None, "bloccato_fino": 0}
+
+    def intervallo(self):
+        # SmartThings concede circa 12 richieste/minuto: sotto i 20 secondi non scendiamo
+        return self.app.intervallo_pdc()
+
+    def _get(self, path):
+        for tentativo in (1, 2):
+            token = self.app.token_st.get()
+            code, js = http_json("GET", ST_API + path,
+                                 {"Authorization": "Bearer " + token, "Accept": "application/json"})
+            if code == 401 and tentativo == 1 and not self.app.token_st.usa_pat():
+                self.app.token_st.invalida()
+                continue
+            if code >= 400:
+                raise classifica("SmartThings", code, js)
+            return js
+
+    def _trova_device(self):
+        items = self._get("/devices").get("items", [])
+        ehs = [d for d in items if any(
+            c.get("id", "").startswith("samsungce.ehs")
+            for comp in d.get("components", []) for c in comp.get("capabilities", []))]
+        if len(ehs) != 1:
+            elenco = ", ".join(f"{d.get('label') or d.get('name')} ({d['deviceId']})" for d in items)
+            raise ErroreConfig("SmartThings: non riesco a capire quale sia la PdC. Scrivi il device_id in "
+                               "config.json (smartthings -> device_id). Dispositivi: " + elenco)
+        dev = ehs[0]["deviceId"]
+        self.app.cfg.aggiorna(lambda raw: raw.setdefault("smartthings", {}).update(device_id=dev))
+        log.info("PdC trovata e salvata in config.json")
+        return dev
+
+    def passo(self):
+        cfg = self.app.cfg.leggi()
+        dev = cfg["smartthings"]["device_id"] or self._trova_device()
+        status = self._get(f"/devices/{dev}/status")
+        ts = int(time.time())
+        rec = estrai_st(status, cfg["mappa_ciclo"], ts)
+        cambiati = self.app.db.salva(rec, ts)
+        self._misura_ritardo(rec, ts)
+        if rec.problemi:
+            self.app.eventi.apri("st_ciclo_formato", "Formato dei dati ciclo non riconosciuto "
+                                 f"({rec.problemi[0]}): forse un aggiornamento della PdC. Fammi vedere "
+                                 "diagnostica.json.", "avviso")
+        elif rec.ciclo:
+            self.app.eventi.chiudi("st_ciclo_formato")
+        if self.passi % 5 == 0:
+            self._salute(dev, ts)
+        if time.time() - self.ult_info > 3600:
+            self.ult_info = time.time()
+            self._info_dispositivo(dev, ts)
+        self.passi += 1
+        self._controlla_pat()
+        try:
+            self._refresh(dev, ts)
+        except Exception:   # e' un extra: non deve mai rovinare la lettura normale
+            log.exception("refresh: errore inatteso (ignorato)")
+        return cambiati
+
+    def _pdc_lavora(self, ts):
+        """La pompa sta lavorando (o sta per partire / appena finito)? Si guarda solo cio' che e' gia' nel database:
+        compressore in marcia in un campione recente, Smarther che chiede calore, acqua dell'impianto che si muove."""
+        with closing(self.app.db._c()) as c:
+            def ultimo(serie, da):
+                r = c.execute("SELECT valore FROM misure WHERE serie=? AND ts>=? ORDER BY ts DESC LIMIT 1", (serie, da)).fetchone()
+                return r[0] if r else None
+            hz = ultimo("ciclo.freq_compressore", ts - 900)
+            if hz is not None and hz > 0:
+                return True
+            if ultimo("casa.richiesta_calore", ts - 300) == 1.0:
+                return True
+            acqua = [v for (v,) in c.execute("SELECT valore FROM misure WHERE serie='risc.acqua' AND ts>=?", (ts - 420,))]
+        return len(acqua) >= 3 and max(acqua) - min(acqua) >= 1.5
+
+    def _refresh(self, dev, ts):
+        """Se attivato in config.json (smartthings.refresh), mentre la pompa lavora manda ogni N secondi il comando 'refresh':
+        la pdc consegna subito i campioni del ciclo che ha (dalle prove: 4 volte su 7 entro 10 secondi, a volte freschi, a volte
+        arretrati). Subito dopo si rilegge. Se il token non ha il permesso di comando, o SmartThings protesta, si smette per un po'."""
+        info = self.refresh_info
+        cfg = (self.app.cfg.leggi()["smartthings"].get("refresh")) or {}
+        if not cfg.get("attivo"):
+            info.update(stato="spento", messaggio=None)
+            return
+        if info["bloccato_fino"] > ts:
+            return
+        ogni = max(30, int(cfg.get("ogni_secondi") or 60))
+        if info["ultimo"] and ts - info["ultimo"] < ogni - 5:
+            return
+        if not self._pdc_lavora(ts):
+            info.update(stato="a riposo", messaggio=None)
+            return
+        corpo = json.dumps({"commands": [{"component": "main", "capability": "refresh", "command": "refresh"}]}).encode()
+        try:
+            token = self.app.token_st.get()
+            code, js = http_json("POST", f"{ST_API}/devices/{dev}/commands",
+                                 {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                                  "Accept": "application/json"}, corpo)
+        except Exception as e:
+            info.update(stato="errore", messaggio=str(e)[:120], bloccato_fino=ts + 300)
+            return
+        if code == 401 and not self.app.token_st.usa_pat():
+            self.app.token_st.invalida()
+            info.update(stato="errore", bloccato_fino=ts + 120, messaggio="token SmartThings da rinnovare, riprovo")
+        elif code in (401, 403):
+            info.update(stato="permesso", bloccato_fino=ts + 3600,
+                        messaggio="il token SmartThings non ha il permesso di comando (x:devices:*)")
+            log.warning("refresh: %s; riprovo tra un'ora", info["messaggio"])
+        elif code == 429:
+            info.update(stato="errore", bloccato_fino=ts + 300, messaggio="troppe richieste a SmartThings")
+        elif code >= 400:
+            info.update(stato="errore", bloccato_fino=ts + 300, messaggio=f"SmartThings ha risposto {code}")
+        else:
+            info.update(stato="attivo", ultimo=ts, messaggio=None, inviati=info["inviati"] + 1)
+            t = threading.Timer(12, self.sveglia.set)   # i dati arrivano in ~10 secondi: rileggi subito dopo
+            t.daemon = True
+            t.start()
+
+    def _misura_ritardo(self, rec, ts):
+        """Diagnostica: quanto e' vecchio il campione del ciclo quando ARRIVA (serie diag.ritardo_ciclo, in secondi)."""
+        try:
+            if not rec.ciclo:
+                return
+            camp = max(t for _, t, _ in rec.ciclo)
+            ultimo = float(self.app.db.meta_get("ciclo_ultimo_ts", 0) or 0)
+            if camp > ultimo:
+                r = Rec()
+                r.num.append(("diag.ritardo_ciclo", ts, float(max(0, ts - camp)), False))
+                self.app.db.salva(r, ts)
+                self.app.db.meta_set("ciclo_ultimo_ts", int(camp))
+        except Exception:
+            log.exception("misura del ritardo non riuscita")
+
+    def _info_dispositivo(self, dev, ts):
+        """Dati di registrazione della pompa su SmartThings (non stanno nello 'status'). Sono accessori: se falliscono
+        non e' un problema."""
+        try:
+            d = self._get(f"/devices/{dev}")
+        except ErroreAPI:
+            return
+        rec = Rec()
+        reg = iso_a_epoch(d.get("createTime")) if isinstance(d, dict) else None
+        if reg:
+            rec.stati["info.pdc.registrata"] = str(reg)
+        if isinstance(d, dict) and d.get("deviceTypeName"):
+            rec.stati["info.pdc.tipo"] = str(d["deviceTypeName"])
+        if rec.stati:
+            self.app.db.salva(rec, ts)
+
+    def _salute(self, dev, ts):
+        try:
+            stato = str(self._get(f"/devices/{dev}/health").get("state", "")).upper()
+        except ErroreAPI:
+            return  # se e' un problema vero lo vede gia' la lettura principale
+        rec = Rec()
+        rec.stati["pdc.salute"] = stato.lower()
+        self.app.db.salva(rec, ts)
+        self.offline = 0 if stato == "ONLINE" else self.offline + 1
+        if self.offline >= 2:
+            self.app.eventi.apri("st_pdc_offline", "SmartThings non raggiunge la pompa di calore "
+                                 "(Wi-Fi, router o modulo di comunicazione).", "errore")
+        elif self.offline == 0:
+            self.app.eventi.chiudi("st_pdc_offline")
+
+    def _controlla_pat(self):
+        if not self.app.token_st.usa_pat():
+            self.app.eventi.chiudi("st_pat")
+            return
+        eta = self.app.token_st.eta_pat_ore()
+        if eta is not None and eta > 22:
+            self.app.eventi.apri("st_pat", "Il token personale SmartThings ha oltre 22 ore (dura 24): sta per "
+                                 "scadere. Generane uno nuovo su account.smartthings.com/tokens e incollalo in "
+                                 "config.json.", "avviso")
+        else:
+            self.app.eventi.chiudi("st_pat")
+
+
+# --------------------------------------------------------------------------
+# Comandi verso la pompa (accensioni, regolazioni, FSV)
+# --------------------------------------------------------------------------
+
+class ComandiST:
+    """Scrive sulla pompa tramite SmartThings: il pannello ne apre uno per ogni operazione."""
+
+    def __init__(self, app):
+        self.app = app
+        self.sv = _servizio(app, "st")
+        self.dev = app.cfg.leggi()["smartthings"].get("device_id") or self.sv._trova_device()
+        if not self.dev:
+            raise ErroreAPI("richiesta", 0, "SmartThings: non trovo la pompa di calore.")
+
+    def _manda(self, componente, capacita, comando, argomenti=None):
+        d = {"component": componente, "capability": capacita, "command": comando}
+        if argomenti is not None:
+            d["arguments"] = argomenti
+        _posta_st(self.app, self.dev, d)
+
+    def accendi(self, cosa, acceso):
+        self._manda(ST["interruttori"][cosa], "switch", "on" if acceso else "off")
+        self.rileggi(4, 20)
+
+    def regola(self, cosa, valore):
+        """Cambia una regolazione; restituisce il nome del comando usato."""
+        componente, capacita, comando = ST["regolazioni"][cosa]
+        self._manda(componente, capacita, comando, [valore])
+        return comando
+
+    def fsv(self, codice, valore):
+        """Scrive un'impostazione installatore; restituisce il nome del comando usato."""
+        comando = costruisci_comando_fsv(_definizione_fsv(self.app, self.sv), codice, valore)
+        _posta_st(self.app, self.dev, comando)
+        return comando["command"]
+
+    def rileggi(self, *ritardi):
+        self.sv.ult_info = 0
+        _sveglia_tra(self.sv, *ritardi)
+
+
+# SmartThings espone gli FSV con una funzione di cui non documenta comando e argomenti: si chiede la definizione
+# (una volta al giorno) e si costruisce il comando da li'. Se non e' chiara, NON si scrive niente.
+
+
+def _definizione_fsv(app, sv):
+    """La definizione della funzione FSV secondo SmartThings: dict. Si tiene in cache 24 ore."""
+    grezzo = app.db.meta_get("fsv_definizione")
+    ts = float(app.db.meta_get("fsv_definizione_ts", 0) or 0)
+    if grezzo and time.time() - ts < 86400:
+        try:
+            return json.loads(grezzo)
+        except ValueError:
+            pass
+    d = sv._get(f"/capabilities/{ST['fsv_capability']}/1")
+    app.db.meta_set("fsv_definizione", json.dumps(d, ensure_ascii=False))
+    app.db.meta_set("fsv_definizione_ts", int(time.time()))
+    return d
+
+
+def _tipo(schema):
+    return (schema or {}).get("type") if isinstance(schema, dict) else None
+
+
+def _numero_per(schema, n):
+    return int(n) if _tipo(schema) == "integer" else n
+
+
+def costruisci_comando_fsv(defn, codice, valore):
+    """-> {'component','capability','command','arguments'}. Alza ErroreAPI (con la definizione) se non si capisce."""
+    cmds = defn.get("commands") if isinstance(defn, dict) else None
+    riassunto = json.dumps(cmds, ensure_ascii=False)[:700] if cmds else "nessun comando"
+
+    def non_capisco(perche):
+        return ErroreAPI("richiesta", 0, f"{perche} Non scrivo niente. Definizione trovata: {riassunto}")
+
+    if not isinstance(cmds, dict) or not cmds:
+        raise non_capisco("SmartThings non indica nessun comando per le impostazioni installatore.")
+    scelto = next((n for n in ("setFsvSettings", "setFsvSetting", "setFsvValue", "setValue") if n in cmds), None)
+    if not scelto:
+        c = [n for n in cmds if "fsv" in n.lower()] or [n for n in cmds if n.lower().startswith("set")]
+        if len(c) == 1:
+            scelto = c[0]
+    if not scelto:
+        raise non_capisco("Non so quale comando serve (ce ne sono diversi).")
+    args = cmds[scelto].get("arguments") or []
+    if len(args) == 1:
+        schema = args[0].get("schema") or {}
+        t = _tipo(schema)
+        elemento = schema.get("items") if t == "array" else schema if t == "object" else None
+        props = (elemento or {}).get("properties") if isinstance(elemento, dict) else None
+        if not isinstance(props, dict) or not props:
+            raise non_capisco("Il formato dell'argomento non e' quello che mi aspetto.")
+        oggetto = {}
+        for nome, sch in props.items():
+            low = nome.lower()
+            if low == "id" or low.endswith("id"):
+                oggetto[nome] = int(codice) if _tipo(sch) == "integer" else str(codice)
+            elif "value" in low and "min" not in low and "max" not in low:
+                oggetto[nome] = _numero_per(sch, valore)
+            elif nome in (elemento.get("required") or []):
+                raise non_capisco(f"Il comando richiede anche '{nome}', che non so cosa sia.")
+        if len(oggetto) < 2:
+            raise non_capisco("Non trovo dove mettere codice e valore.")
+        argomenti = [[oggetto] if t == "array" else oggetto]
+    elif len(args) == 2:
+        argomenti = []
+        for a in args:
+            low = str(a.get("name", "")).lower()
+            if low == "id" or low.endswith("id"):
+                argomenti.append(int(codice) if _tipo(a.get("schema")) == "integer" else str(codice))
+            elif "value" in low:
+                argomenti.append(_numero_per(a.get("schema"), valore))
+            else:
+                raise non_capisco(f"Argomento '{a.get('name')}' sconosciuto.")
+    else:
+        raise non_capisco("Il numero di argomenti non e' quello che mi aspetto.")
+    return {"component": "main", "capability": ST["fsv_capability"], "command": scelto, "arguments": argomenti}
+
+
+def _posta_st(app, dev, comando):
+    """Manda UN comando alla pompa tramite SmartThings (unico punto: accensioni, FSV, regolazioni, boost). ErroreAPI se non va."""
+    corpo = json.dumps({"commands": [comando]}).encode()
+    for tentativo in (1, 2):
+        token = app.token_st.get()
+        code, js = http_json("POST", f"{ST_API}/devices/{dev}/commands",
+                             {"Authorization": "Bearer " + token, "Content-Type": "application/json",
+                              "Accept": "application/json"}, corpo)
+        if code == 401 and tentativo == 1 and not app.token_st.usa_pat():
+            app.token_st.invalida()
+            continue
+        break
+    if code in (401, 403):
+        raise ErroreAPI("auth", code, "Il token SmartThings non ha il permesso di COMANDO (serve lo scope x:devices:*): "
+                                      "rigeneralo come spiegato in docs/comandi-e-regolazioni.md.")
+    if code >= 400:
+        raise classifica("SmartThings", code, js)
+    esiti = [str(r.get("status", "")).upper() for r in (js.get("results") or []) if isinstance(r, dict)]
+    if esiti and not any(e in ("ACCEPTED", "COMPLETED") for e in esiti):
+        raise ErroreAPI("richiesta", code, "SmartThings ha rifiutato il comando (" + ", ".join(esiti) + ").")
+
+
+# --------------------------------------------------------------------------
+# Cio' che il pannello chiede alla fonte
+# --------------------------------------------------------------------------
+
+def _prepara_st(app):
+    app.token_st = TokenST(app.cfg, app.db)
+
+
+def _accesso_st(app):
+    """Come ci si autentica: OAuth (si rinnova da solo) o token personale (24 ore)."""
+    testi = ST["testi_accesso"]
+    if not app.token_st.usa_pat():
+        oa = app.cfg.leggi()["smartthings"]["oauth"]
+        return dict(testi["oauth"], tipo="oauth", ora=int(float(oa.get("expires_at") or 0)) or None)
+    eta = app.token_st.eta_pat_ore()
+    out = dict(testi["pat"], tipo="pat")
+    modello = out.pop("attivo")
+    if eta is not None:
+        out["stato"] = modello.format(ore=f"{eta:.0f}")
+    return out
+
+
+def _refresh_st(app):
+    """Stato del 'refresh' dei dati del compressore: {attivo, stato, ogni, inviati, ultimo, messaggio}."""
+    try:
+        cfg = (app.cfg.leggi()["smartthings"].get("refresh")) or {}
+        sv = _servizio(app, "st")
+        i = getattr(sv, "refresh_info", None) or {}
+        return {"attivo": bool(cfg.get("attivo")), "stato": i.get("stato", "spento"), "ogni": max(30, int(cfg.get("ogni_secondi") or 60)),
+                "inviati": i.get("inviati", 0), "ultimo": i.get("ultimo"), "messaggio": i.get("messaggio")}
+    except Exception:
+        return {"attivo": False, "stato": "spento"}
+
+
+def _ridecodifica_st(app):
+    """Rifa' la decodifica dei dati grezzi salvati: (campioni, valori). Tocca solo i periodi letti da SmartThings."""
+    db, mappa = app.db, app.cfg.leggi()["mappa_ciclo"]
+    storia = db.storia_fonte()
+    with db.lock, closing(db._c()) as c, c:
+        c.create_function("da_st", 1, lambda t: fonte_in(storia, t) == "smartthings")
+        c.execute("DELETE FROM misure WHERE serie LIKE 'ciclo.%' AND da_st(ts)")
+        c.execute("DELETE FROM ultimo WHERE serie LIKE 'ciclo.%' AND da_st(ts)")
+        righe = c.execute("SELECT tipo, ts, hex FROM ciclo ORDER BY ts").fetchall()
+        n = 0
+        for tipo, ts, hx in righe:
+            _, valori, _ = decodifica_ciclo(tipo, hx, mappa)
+            for nome, v in valori.items():
+                c.execute("INSERT OR REPLACE INTO misure VALUES(?,?,?)", (f"ciclo.{nome}", ts, v))
+                db._upsert_ultimo(c, f"ciclo.{nome}", ts, v, None)
+                n += 1
+        return len(righe), n
+
+
+def _diagnostica_st(app, da):
+    """I dati grezzi del ciclo da `da` in poi, con la decodifica: per esporta-diagnostica."""
+    mappa, campioni = app.cfg.leggi()["mappa_ciclo"], []
+    with closing(app.db._c()) as c:
+        for tipo, ts, hx in c.execute("SELECT tipo, ts, hex FROM ciclo WHERE ts>=? ORDER BY ts", (da,)):
+            _, valori, problema = decodifica_ciclo(tipo, hx, mappa)
+            campioni.append({"ts": ts, "ora_utc": datetime.fromtimestamp(ts, timezone.utc).strftime("%H:%M:%S"),
+                             "tipo": tipo, "hex": hx, "decodificato": valori, "problema": problema})
+    return {"mappa_ciclo": mappa, "campioni_ciclo": campioni}
+
+
+def _migra_config_st(raw):
+    """La portata del formato a 31 byte si legge dai byte 6-7 (16 bit), non dal solo byte 7: si aggiorna SOLO se nel file
+    c'e' ancora identica la vecchia definizione (se l'hai cambiata a mano non si tocca)."""
+    vecchia = {"byte": 7, "tipo": "u8", "offset": 0, "scala": 0.1, "min": 0, "max": 60,
+               "nulli": [255], "unita": "L/min", "attivo": True}
+    mappa = raw.get("mappa_ciclo")
+    ind = mappa.get("indoor_31") if isinstance(mappa, dict) else None
+    if isinstance(ind, dict) and ind.get("portata") == vecchia:
+        ind["portata"] = copy.deepcopy(ST["config"]["mappa_ciclo"]["indoor_31"]["portata"])
+        return True
+    return False
+
+
+NOMI[ST["sigla"]] = ST["nome"]
+_funzioni = dict(prepara=_prepara_st, lettore=ServizioST, comandi=ComandiST, accesso=_accesso_st, refresh=_refresh_st,
+                 ridecodifica=_ridecodifica_st, diagnostica=_diagnostica_st, migra_config=_migra_config_st)
+assert not ST.keys() & _funzioni.keys(), "conf.json: una voce ha il nome di una funzione della fonte"
+ST.update(_funzioni)
 #@@PARTE web@@
 
 
@@ -1658,9 +2250,7 @@ class App:
 import bisect
 import collections
 import gzip
-import hmac
 import queue
-import secrets
 import struct
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1992,7 +2582,7 @@ a{color:var(--acs)}
 .dev-st{display:grid;gap:4px;justify-items:end}
 .dev-gr{margin-top:12px}
 .dev-gr h3{margin:0 0 2px}
-.dev .riga b,.plg .riga b{max-width:68%;word-break:break-word;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.dev .riga b,.plg .riga b{max-width:68%;overflow-wrap:anywhere;display:flex;flex-direction:column;align-items:flex-end;gap:2px}
 .dev .riga b .val-c,.plg .riga b .val-c{font-variant-numeric:tabular-nums;text-wrap:balance}
 .dev .riga>span:first-child,.plg .riga>span:first-child{max-width:62%}
 .dev .riga,.plg .riga{align-items:flex-start}
@@ -2078,7 +2668,7 @@ details.riq[open]>summary::after,.fsv-gr[open]>summary .d::after,.cl-vecchie[ope
 .mt-pan .azioni-t .sec{padding:4px 10px;font-size:12.5px;font-weight:600;line-height:1;border-radius:8px}
 .reg-filtro{display:flex;align-items:center;gap:8px;margin:12px 0 8px;font-size:14px;color:var(--mut)}
 .reg-log{max-height:420px;overflow:auto;background:var(--card2);border:1px solid var(--linea);border-radius:10px;padding:10px 12px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.rl{white-space:pre-wrap;word-break:break-word;color:var(--mut)}
+.rl{white-space:pre-wrap;overflow-wrap:anywhere;color:var(--mut)}
 .rl.WARNING{color:#ffb547}.rl.ERROR,.rl.CRITICAL{color:#ff7a6b}
 
 /* Impostazioni: tab e riquadri collassabili */
@@ -2210,7 +2800,7 @@ button.pericolo{background:#7a1f2b!important;border:1px solid #a8323f!important;
 .fsv-edit .fe-r{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;font-size:14px}
 .fsv-edit input,.fsv-edit select{font:inherit;color:var(--txt);background:rgba(255,255,255,.08);border:1px solid var(--linea);border-radius:8px;padding:6px 10px;max-width:100%}
 .fsv-edit input[type=number]{width:96px}
-.fsv-edit .fe-err{padding:8px 10px;border-radius:8px;background:rgba(255,77,94,.16);color:#ff8a95;font-size:13px;word-break:break-word}
+.fsv-edit .fe-err{padding:8px 10px;border-radius:8px;background:rgba(255,77,94,.16);color:#ff8a95;font-size:13px;overflow-wrap:anywhere}
 .fsv-edit .fe-b{display:flex;justify-content:flex-end;gap:8px}
 .fsv-edit button.cambia{font-weight:650;border:0;border-radius:10px;background:#ffc83d;color:#1a1200;cursor:pointer}
 .fsv-edit button:disabled{opacity:.5;cursor:wait}
@@ -2229,7 +2819,7 @@ const $ = (s, r = document) => r.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const ls = {
   get(k, d) { try { const v = localStorage.getItem('pdc.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
-  set(k, v) { try { localStorage.setItem('pdc.' + k, JSON.stringify(v)); } catch {} },
+  set(k, v) { try { localStorage.setItem('pdc.' + k, JSON.stringify(v)); } catch { /* memoria del browser negata */ } },
 };
 const num = (v, d = 1) => (v == null || isNaN(v)) ? '—' : Number(v).toLocaleString('it-IT', {minimumFractionDigits: d, maximumFractionDigits: d});
 const gr = v => v == null ? '—' : num(v) + '°';
@@ -2504,10 +3094,12 @@ function statoCmd(cosa, s) {
 function rigaCmd(cosa, nome, s) {
   const v = statoCmd(cosa, s);
   if (v == null) return riga(nome, '<span class="mut">—</span>');
-  const sbl = Date.now() < S.sblocco, occ = !!(S.occ && S.occ[cosa]);
+  // lo Smarther si comanda sempre; la pompa solo se la fonte dei dati sa scrivere
+  const muto = cosa !== 'smarther' && !S.dati.fonte.comanda;
+  const sbl = Date.now() < S.sblocco && !muto, occ = !!(S.occ && S.occ[cosa]);
   const mReale = s.smarther_modo_casa === 'hg' ? 'hg' : s.smarther_modo;
   const m = cosa === 'smarther' && mReale ? ` <small class="mut">· ${esc(MODI_NT[mReale] || mReale)}</small>` : '';
-  return `<div class="riga"><span>${nome}${m}</span><b class="cmd">${occ ? '<span class="pill warn">ATTENDI…</span>' : sino(v)}<label class="sw ${sbl && !occ ? '' : 'bloccato'}"><input type="checkbox" data-cmd="${cosa}" aria-label="${nome}" ${v ? 'checked' : ''} ${sbl && !occ ? '' : 'disabled'}><span></span></label></b></div>`;
+  return `<div class="riga"><span>${nome}${m}</span><b class="cmd">${occ ? '<span class="pill warn">ATTENDI…</span>' : sino(v)}<label class="sw ${sbl && !occ ? '' : 'bloccato'}" ${muto ? `title="Con ${esc(S.dati.fonte.nome)} la pompa non si comanda"` : ''}><input type="checkbox" data-cmd="${cosa}" aria-label="${nome}" ${v ? 'checked' : ''} ${sbl && !occ ? '' : 'disabled'}><span></span></label></b></div>`;
 }
 // lo sblocco dura 30 s dall'ULTIMA azione: ogni comando (e ogni conferma) riparte da capo
 function armaSblocco() { clearTimeout(S.tLock); S.sblocco = Date.now() + 30000; S.tLock = setTimeout(() => { S.sblocco = 0; ridisegnaComandi(); }, 30200); }
@@ -2521,7 +3113,7 @@ document.addEventListener('click', e => {
 });
 document.addEventListener('change', async e => {
   const i = e.target.closest && e.target.closest('input[data-cmd]'); if (!i) return;
-  const cosa = i.dataset.cmd, acceso = i.checked, nome = (COMANDI_UI.find(c => c[0] === cosa) || [, cosa])[1];
+  const cosa = i.dataset.cmd, acceso = i.checked, nome = (COMANDI_UI.find(c => c[0] === cosa) || ['', cosa])[1];
   if (!acceso && !window.confirm('Spegnere: ' + nome + '?')) { i.checked = true; armaSblocco(); ridisegnaComandi(); return; }
   armaSblocco();
   S.occ = S.occ || {}; S.occ[cosa] = true; S.opt[cosa] = {v: acceso, fino: Date.now() + 120000};
@@ -2543,7 +3135,7 @@ function sistema(d) {
     riga('Modo acqua calda', esc(d.acs.modo || '—')),
     riga('Valvola deviatrice', s.valvola === 'room' ? 'Verso il riscaldamento' : s.valvola ? 'Verso il bollitore' : '—'),
     riga('Sbrinamento', s.sbrinamento ? '<span class="pill warn">IN CORSO</span>' : 'No'),
-    riga('Collegamento SmartThings', online(s.salute === 'online' ? true : s.salute ? false : null)),
+    riga(`Collegamento ${esc(S.dati.fonte.nome)}`, online(s.salute === 'online' ? true : s.salute ? false : null)),
     riga('Collegamento Smarther', online(s.smarther === 'si' ? true : s.smarther ? false : null)),
   ].join(''));
 }
@@ -2563,7 +3155,7 @@ function prestazioni(d) {
   const attivo = (p.freq_compressore || 0) > 0;
   const rt = document.getElementById('prest-rit'), r = d.ritardo_ciclo, et = document.getElementById('prest-et');
   const m = d.prestazioni_ts ? Math.round((d.ora - d.prestazioni_ts) / 60) : null;
-  // il compressore arriva da SmartThings con qualche minuto di ritardo: si dice quanti, cosi' non sembra un errore
+  // con una fonte in ritardo il compressore arriva dopo qualche minuto: si dice quanti, cosi' non sembra un errore
   if (et) {
     et.textContent = m == null || (!attivo && m <= 20) ? '' : m < 2 ? 'dato aggiornato' : 'dato di ' + (m < 90 ? m + ' min' : Math.round(m / 60) + ' ore') + ' fa';
     et.className = 'et' + (m != null && m > 20 ? ' vecchio-et' : '');
@@ -2622,7 +3214,7 @@ function curva(c) {
     <div class="box2">
       <div class="bx tn c-acs"><small class="eti">Freddo</small><p><b>${num(A.mandata, 0)}°C</b><span>mandata a <strong>${num(A.esterna, 0)}°C</strong> esterni</span></p></div>
       <div class="bx tn c-est"><small class="eti">Mite</small><p><b>${num(Z.mandata, 0)}°C</b><span>mandata a <strong>${num(Z.esterna, 0)}°C</strong> esterni</span></p></div>
-      ${c.ora.esterna != null ? `<div class="bx tn c-casa"><small class="eti">Adesso</small><p><b>${num(c.ora.mandata)}°C</b><span>mandata prevista a <strong>${num(c.ora.esterna)}°C</strong> esterni</span></p></div>` : ''}
+      ${c.ora.esterna != null ? `<div class="bx tn c-casa"><small class="eti">Adesso</small><p><b>${num(c.ora.mandata)}°C</b><span>${c.ora.vera ? 'obiettivo della pompa con' : 'mandata prevista a'} <strong>${num(c.ora.esterna)}°C</strong> esterni</span></p></div>` : ''}
     </div>
     <ul class="nota-cv">
       <li><i class="lg"></i>Linea dalle impostazioni della PdC</li>
@@ -2659,11 +3251,12 @@ function tooltipCurva(e) {
   tip.style.transform = y < 56 ? 'translate(-50%,0)' : '';
 }
 
-const TIT_AVVISI = {st_pdc_offline: 'Pompa di calore offline', nt_webhook: 'Webhook Netatmo non attivi', st_pat: 'Token SmartThings in scadenza',
-  st_ciclo_formato: 'Dati del ciclo in un formato nuovo', boost_ripristino: 'Boost non ripristinato', pannello_script: 'Errore nei controlli automatici'};
+// i titoli degli avvisi della fonte dei dati arrivano dal server
+const TIT_AVVISI = {nt_webhook: 'Webhook Netatmo non attivi',
+  boost_ripristino: 'Boost non ripristinato', pannello_script: 'Errore nei controlli automatici'};
 function avvisi() {
   html('avvisi', (S.dati.eventi || []).map(e => {
-    const t = TIT_AVVISI[e.codice];   // senza titolo noto, il testo intero fa da titolo
+    const t = TIT_AVVISI[e.codice] || S.dati.fonte.avvisi[e.codice];   // senza titolo noto, il testo intero fa da titolo
     return `<div class="av2 ${e.livello === 'errore' ? '' : 'warn'}"><i>!</i><div class="t"><b>${esc(t || e.testo)}</b>${t ? `<small>${esc(e.testo)}</small>` : ''}</div><small class="o">dalle ${hhmm(e.ts)}</small></div>`;
   }).join(''));
 }
@@ -3104,7 +3697,7 @@ function zoomaGiu(e) {
   if (dita.size === 2 && !pizzico) {
     const [a, b] = [...dita.values()], v = S.dati;
     pizzico = {el, dist0: Math.max(30, Math.abs(a.x - b.x)), span0: v.a - v.da, tc: v.da + unita(fraz(el, (a.x + b.x) / 2)) * (v.a - v.da)};
-    try { dita.forEach((_, id) => el.setPointerCapture(id)); } catch {}
+    try { dita.forEach((_, id) => el.setPointerCapture(id)); } catch { /* dito gia' alzato */ }
     togliCursore();
   }
 }
@@ -3115,7 +3708,7 @@ function zoomaMuovi(e) {
     if (!trascina) {
       if (Math.abs(p.x - p.x0) < 8 || Math.abs(p.x - p.x0) < Math.abs(p.y - p.y0)) return false;
       trascina = {da: S.zoom.da, span: S.zoom.a - S.zoom.da, x0: p.x0};
-      try { p.el.setPointerCapture(e.pointerId); } catch {}
+      try { p.el.setPointerCapture(e.pointerId); } catch { /* dito gia' alzato */ }
       togliCursore(); tocco = null;
     }
     const o = S.dati.pieno || S.dati;
@@ -3362,6 +3955,11 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.28.0', quando: '12 dicembre 2026', titolo: 'La fonte dei dati si sceglie', righe: [
+    ['n', 'Fonti dei dati separate', 'Tutto ciò che dipende da dove arrivano i dati della pompa (lettura, comandi, impostazioni, avvisi, tempi) sta in una cartella a parte, una per fonte. Si sceglie con «fonte» nelle impostazioni generali di config.json. Per ora la fonte completa è SmartThings, e con quella il pannello si comporta come prima.'],
+    ['n', 'Dato vero al posto della stima', 'Quando la fonte manda il calore prodotto, la mandata obiettivo o un contatore elettrico fitto, il pannello usa quelli; dove mancano continua a stimarli.'],
+    ['n', 'Salute della fonte nel Registro', 'Una riga all’ora con letture riuscite, fallite e valori cambiati; una riga quando un dato smette di arrivare e quando torna.'],
+  ]},
   {v: '0.27.2', quando: '9 dicembre 2026', titolo: 'Avvisi più leggibili', righe: [
     ['m', 'Avvisi della Dashboard', 'Ogni avviso ha un titolo corto in grassetto (per esempio «Pompa di calore offline»), la spiegazione in grigio sotto e l’ora a destra. Barretta colorata, icona col «!» e sfondo rosso o giallo più marcati ma meno «urlati» di prima. Testi in italiano corretto.'],
   ]},
@@ -3741,7 +4339,7 @@ function disegnaEfficienza(d) {
       <div class="val"><div class="n"><span>${fm(t.el_casa + t.el_acs + t.el_riposo)}</span><i>kWh</i></div></div>
       <div class="sub"><span>Risc. <b>${fm(t.el_casa)}</b></span><span>Acqua <b>${fm(t.el_acs)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
     ${meseCosto(d.mese)}
-    <article class="card acc" style="--acc:var(--casa)"><div class="ch"><span class="et">Calore prodotto (stima)</span></div>
+    <article class="card acc" style="--acc:var(--casa)"><div class="ch"><span class="et">Calore prodotto${{stimato: ' (stima)', 'in parte': ' (in parte stimato)'}[d.calore] || ''}</span></div>
       <div class="val"><div class="n"><span>${fm(t.calore_casa + t.calore_acs)}</span><i>kWh</i></div></div>
       <div class="sub"><span>Risc. <b>${fm(t.calore_casa)}</b></span><span>Acqua <b>${fm(t.calore_acs)}</b></span></div>${rigaConf(d, t.calore_casa + t.calore_acs, pt.calore_casa + pt.calore_acs, v => fm(v) + ' kWh', '', 1)}</article>
     <article class="card acc" style="--acc:var(--acs)"><div class="ch"><span class="et">Ore di funzionamento</span></div>
@@ -3749,8 +4347,8 @@ function disegnaEfficienza(d) {
       <div class="sub"><span>Risc. <b>${fm(t.ore_casa)}</b></span><span>Acqua <b>${fm(t.ore_acs)}</b></span></div>${rigaConf(d, t.ore_casa + t.ore_acs, pt.ore_casa + pt.ore_acs, v => fm(v) + ' h', '', 0.5)}</article>
   </div>
   ${notaConf(d)}
-  <ul class="nota-cv alto"><li><i class="in"></i><span>Il calore è una stima, non una misura. <button type="button" class="come-b" data-come="calc" aria-expanded="false">Come si calcola</button></span></li></ul>
-  <p class="come-t alto" id="come-calc" hidden>Il calore si stima così: portata dell'acqua × differenza di temperatura tra mandata e ritorno × 0,0698 (il risultato è in kW, con la portata in L/min e la temperatura in °C). Il COP è il calore prodotto diviso l'energia elettrica assorbita, e si calcola solo quando la pompa lavora (riscaldamento e acqua calda): lo standby non conta. Il totale dell'energia elettrica, invece, comprende anche lo standby.${d.energia_contatore != null ? ` Contatore della PdC nel periodo: ${fm(d.energia_contatore, 1)} kWh.` : ''}</p>
+  <ul class="nota-cv alto"><li><i class="in"></i><span>${d.calore === 'misurato' ? 'Il calore è quello misurato dalla pompa.' : d.calore === 'in parte' ? 'Il calore è misurato dalla pompa; dove il dato manca è stimato.' : 'Il calore è una stima, non una misura.'} <button type="button" class="come-b" data-come="calc" aria-expanded="false">Come si calcola</button></span></li></ul>
+  <p class="come-t alto" id="come-calc" hidden>${d.calore === 'stimato' ? 'Il calore si stima così:' : 'Dove non è misurato, il calore si stima così:'} portata dell'acqua × differenza di temperatura tra mandata e ritorno × 0,0698 (il risultato è in kW, con la portata in L/min e la temperatura in °C). Il COP è il calore prodotto diviso l'energia elettrica assorbita, e si calcola solo quando la pompa lavora (riscaldamento e acqua calda): lo standby non conta. Il totale dell'energia elettrica, invece, comprende anche lo standby.${d.energia_contatore != null ? ` Contatore della PdC nel periodo: ${fm(d.energia_contatore, 1)} kWh.` : ''}</p>
   <div class="grid2 uguali">
     <article class="card"><div class="ch"><h2>Energia elettrica al giorno</h2><div class="legg" id="lg-en">${legEf('en', null)}</div></div><div id="g-en"></div></article>
     <article class="card"><div class="ch"><h2>COP al giorno</h2><div class="legg" id="lg-cop">${legEf('cop', null)}</div></div><div id="g-cop"></div></article>
@@ -3914,15 +4512,15 @@ const SEP = ' <span class="sep">·</span> ';
 const pallino = (cls, t) => `<span class="pill ${cls}">${t}</span>`;
 
 function statoImpostazioni(st) {
-  const s = st.smartthings, n = st.netatmo, t = st.telegram, db = st.database;
-  const acc = s.accesso.tipo === 'oauth' ? 'OAuth' + SEP + pallino('si', 'si rinnova da solo') + (s.accesso.scade ? `${SEP}<small class="mut">token valido fino alle ${hhmm(s.accesso.scade)}</small>` : '')
-    : s.accesso.tipo === 'pat' ? 'Token personale' + SEP + pallino('no', s.accesso.eta_ore == null ? 'dura 24 ore' : 'attivo da ' + num(s.accesso.eta_ore, 0) + ' h su 24')
-    : s.accesso.tipo === 'demo' ? 'Demo' : '—';
+  const s = st.fonte, n = st.netatmo, t = st.telegram, db = st.database;
+  const x = s && s.accesso;
+  const acc = x ? esc(x.testo) + (x.stato ? SEP + pallino(x.cls, x.stato) : '') + (x.ora ? `${SEP}<small class="mut">${esc(x.nota)} ${hhmm(x.ora)}</small>` : '') : '';
   const ok = (v, msg) => v ? pallino('si', 'OK') : pallino('bad', msg || 'Problema');
   return [
-    riga('SmartThings · accesso', acc),
-    riga('SmartThings · ultima lettura', s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`),
+    ...(s ? [...(acc ? [riga(`${esc(s.nome)} · accesso`, acc)] : []),
+    riga(`${esc(s.nome)} · ultima lettura`, s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`)] : []),
     riga('Netatmo · Smarther', !n.configurato ? pallino('no', 'non configurato') : n.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(n.messaggio)}</small>` : `${ok(n.ultimo_ok)}${SEP}<small class="mut">${fa(n.ultimo_ok)}</small>`),
+    ...(st.fonte_dal ? [riga('Dati della pompa', `${esc(st.fonte_dal.nome)}${SEP}<small class="mut">dal ${dm(st.fonte_dal.ts)}</small>`)] : []),
     riga('Telegram', !t.abilitato ? pallino('off', 'spento') : t.problema ? pallino('bad', 'da configurare') + `${SEP}<small class="mut">${esc(t.problema)}</small>` : t.messaggio ? pallino('bad', 'ultimo invio fallito') + `${SEP}<small class="mut">${esc(t.messaggio)}</small>` : pallino('si', 'attivo') + (t.ultimo_ok ? `${SEP}<small class="mut">ultimo messaggio ${fa(t.ultimo_ok)}</small>` : '')),
     riga('Database', `${num(db.righe, 0)} misure${db.mb != null ? ' · ' + num(db.mb, 1) + ' MB' : ''}${db.dal ? ' <small class="mut">dal ' + dm(db.dal).slice(0, 5) + '</small>' : ''}`),
     riga('Anomalie aperte', st.eventi_aperti ? pallino('bad', st.eventi_aperti) : pallino('si', 'nessuna')),
@@ -3995,7 +4593,7 @@ function editorFsv(r) {
     <div class="fe-r"><span class="mut">Nuovo valore</span><span>${campo}</span></div>
     ${r.nota ? `<small class="mut">${esc(r.nota)}</small>` : ''}
     ${r.limiti ? `<small class="mut">Limiti del manuale: ${esc(r.limiti)}</small>` : ''}
-    <small class="mut">Il valore parte dal pannello alla pompa tramite SmartThings. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
+    <small class="mut">Il valore parte dal pannello alla pompa tramite ${esc(S.dati.fonte.nome)}. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
     ${S.fsvErr ? `<div class="fe-err">${esc(S.fsvErr)}</div>` : ''}
     ${bottoniEditor('fsv', 'Cambia nella pompa')}</div>`;
 }
@@ -4021,18 +4619,18 @@ function cronologiaFsv(lista) {
     return `<div class="riga"><span>${esc(dataLunga(v.ts))}</span><b>${esc(v.id)} · ${esc(v.nome)}<small class="mut nota-r">${esc(v.prima)} → ${esc(v.dopo)}</small><small class="mut nota-r">${fonte}</small></b></div>`;
   }).join('');
   return `<article class="card dev"><div class="ch"><h2>Cronologia modifiche</h2></div>
-    <p class="nota-sez">I cambi che il pannello ha visto nelle impostazioni, con il valore di prima. La data è quella in cui il pannello ha visto il valore nuovo: SmartThings può essere in ritardo rispetto alla pompa.</p>${righe}${nav}</article>`;
+    <p class="nota-sez">I cambi che il pannello ha visto nelle impostazioni, con il valore di prima. La data è quella in cui il pannello ha visto il valore nuovo: ${esc(S.dati.fonte.nome)} può essere in ritardo rispetto alla pompa.</p>${righe}${nav}</article>`;
 }
 function disegnaInstallatore(d) {
   S.fuori = d.da_casa === false;     // da fuori casa: FSV, temperatura/modo dell'acqua e boost restano bloccati
   const i = d.installatore, testa = cardRegolazioni(d);
-  if (!i || !i.totale) return testa + `<article class="card dev"><div class="vuoto">La pompa non ha ancora comunicato impostazioni installatore. Appena SmartThings le manda, compaiono qui (il pannello le legge ogni ora circa).</div></article>`;
+  if (!i || !i.totale) return testa + `<article class="card dev"><div class="vuoto">La pompa non ha ancora comunicato impostazioni installatore. Appena ${esc(S.dati.fonte.nome)} le manda, compaiono qui (il pannello le legge ogni ora circa).</div></article>`;
   const testo = i.gruppi.map(g => `${g.titolo}\n` + g.righe.map(r => `${r.id}  ${r.nome}: ${r.v}`).join('\n')).join('\n\n');
   const sommario = [`<b>${i.totale}</b> impostazioni`, i.cambiati ? `<b>${i.cambiati}</b> cambiate da quando il pannello osserva` : '', i.fuori ? `<b class="rosso">${i.fuori}</b> fuori limiti` : '', i.letto ? `lette ${esc(fa(i.letto))}` : ''].filter(Boolean).join(' · ');
   return testa + `<article class="card dev">
     <div class="ch"><h2>Impostazioni installatore (FSV)</h2><span class="ch-b"><button type="button" class="copia" data-copia="${esc(testo)}" title="Copia tutto l'elenco">Copia elenco</button></span></div>
     <p class="nota-sez">${sommario}</p>
-    <p class="nota-sez">Sono i valori che la pompa comunica tramite SmartThings (i codici FSV del manuale). L'intervallo sotto ogni valore è quello del manuale Samsung EHS Mono e può variare da modello a modello. ${S.fuori ? '' : 'Per cambiarne uno: «Sblocca modifiche» in alto, la matita ✎ della riga, il nuovo valore e la conferma.'}</p>
+    <p class="nota-sez">Sono i valori che la pompa comunica tramite ${esc(S.dati.fonte.nome)} (i codici FSV del manuale). L'intervallo sotto ogni valore è quello del manuale Samsung EHS Mono e può variare da modello a modello. ${S.fuori ? '' : 'Per cambiarne uno: «Sblocca modifiche» in alto, la matita ✎ della riga, il nuovo valore e la conferma.'}</p>
   </article>` + i.gruppi.map(g => `<details class="card dev fsv-gr" data-fsv="${esc(g.id)}" ${S.fsvAperti.has(g.id) || (S.fsvMod && g.righe.some(r => r.id === S.fsvMod)) ? 'open' : ''}><summary><span class="t">${esc(g.titolo)}</span><span class="d">${g.righe.length} impostazioni</span></summary>${g.righe.map(rigaFsv).join('')}</details>`).join('') + cronologiaFsv(i.cronologia);
 }
 // pagine «‹ 1 di N ›» (cronologia FSV e registro comandi): chiave = campo di S che tiene la pagina corrente
@@ -4102,7 +4700,7 @@ function editorReg(r) {
     <div class="fe-r"><span class="mut">Nuovo valore</span><span>${campo}</span></div>
     ${r.lo != null ? `<small class="mut">Limiti della pompa: da ${r.lo} a ${r.hi} ${esc(r.unita)}</small>` : ''}
     ${opz && opz[2] ? `<small class="avviso-reg">${esc(opz[2])}</small>` : ''}
-    <small class="mut">Il comando parte dal pannello alla pompa tramite SmartThings. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
+    <small class="mut">Il comando parte dal pannello alla pompa tramite ${esc(S.dati.fonte.nome)}. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
     ${S.regErr ? `<div class="fe-err">${esc(S.regErr)}</div>` : ''}
     ${bottoniEditor('reg', 'Cambia nella pompa')}</div>`;
 }
@@ -4116,9 +4714,10 @@ function rigaReg(r) {
 function cardRegolazioni(d) {
   const g = d.regolazioni; if (!g) return '';
   const sbl = Date.now() < S.sbloccoFsv;
-  const lock = S.fuori ? '' : `<span class="ch-b"><button type="button" class="sec piccolo ${sbl ? 'sbloccato' : ''}" id="b-lock-fsv">${sbl ? 'Modifiche sbloccate · Blocca' : 'Sblocca modifiche'}</button></span>`;
-  const testo = S.fuori ? 'Qui sotto i valori attuali della pompa.'
-    : 'Per cambiare un valore (qui sotto o negli FSV): «Sblocca modifiche» (restano sbloccate 30 secondi dall’ultima azione), la matita ✎, il nuovo valore e la conferma. La pompa deve poi comunicare il valore nuovo: SmartThings può metterci un po’, e finché non lo fa la riga dice «in attesa».';
+  const lock = S.fuori ? '' : `<span class="ch-b"><button type="button" class="sec piccolo ${sbl ? 'sbloccato' : ''}" id="b-lock-fsv" ${S.dati.fonte.comanda ? '' : 'disabled'}>${sbl ? 'Modifiche sbloccate · Blocca' : 'Sblocca modifiche'}</button></span>`;
+  const testo = !S.dati.fonte.comanda ? `Qui sotto i valori della pompa. Con ${esc(S.dati.fonte.nome)} per ora non si possono cambiare.`
+    : S.fuori ? 'Qui sotto i valori attuali della pompa.'
+    : `Per cambiare un valore (qui sotto o negli FSV): «Sblocca modifiche» (restano sbloccate 30 secondi dall’ultima azione), la matita ✎, il nuovo valore e la conferma. La pompa deve poi comunicare il valore nuovo: ${esc(S.dati.fonte.nome)} può metterci un po’, e finché non lo fa la riga dice «in attesa».`;
   const avviso = S.fuori ? '<div class="avviso warn"><span>⚠️</span><div>Sei collegato da internet: le modifiche (FSV, acqua calda, Boost, modo della pompa) si fanno solo aprendo il pannello dal tunnel SSH.</div></div>' : '';
   return `<article class="card dev"><div class="ch"><h2>Regolazioni</h2>${lock}</div>
     <p class="nota-sez">${testo}</p></article>${avviso}
@@ -4221,7 +4820,7 @@ function disegnaDispositivi(d) {
   const h = tabsDisp() + `<div class="dev-griglia">${d.schede.map(s => schedaDisp(s, d)).join('')}</div>
     ${cardComandi(d.comandi)}
     <article class="card dev"><div class="ch"><h2>Storico delle versioni</h2></div>
-    <p class="nota-sez">Il pannello segna ogni volta che cambia una versione (per esempio quando SmartThings aggiorna la pompa). Le date partono da quando il pannello ha iniziato a guardare.</p>${righe}${inizio}</article>`;
+    <p class="nota-sez">Il pannello segna ogni volta che cambia una versione (per esempio quando la pompa si aggiorna). Le date partono da quando il pannello ha iniziato a guardare.</p>${righe}${inizio}</article>`;
   if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; }
 }
 const PER_PAG = 5;
@@ -4621,7 +5220,7 @@ function avvia() {
 avvia();
 })();
 ''',
-    'index.html': r'''<!doctype html>
+    'index.html': r'''<!DOCTYPE html>
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -4658,7 +5257,7 @@ avvia();
 </body>
 </html>
 ''',
-    'login.html': r'''<!doctype html>
+    'login.html': r'''<!DOCTYPE html>
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -4685,7 +5284,7 @@ avvia();
 </body>
 </html>
 ''',
-    'setup.html': r'''<!doctype html>
+    'setup.html': r'''<!DOCTYPE html>
 <html lang="it">
 <head>
 <meta charset="utf-8">
@@ -4911,7 +5510,7 @@ MODI = ("casa", "acs", "riposo", "nodati")
 
 
 def campioni_freq(db, da, a, soglia=5.0):
-    """{ts: Hz} del compressore, senza i campioni 'fantasma': ogni tanto SmartThings consegna un campione di ciclo con Hz>0
+    """{ts: Hz} del compressore, senza i campioni 'fantasma': ogni tanto una fonte in ritardo consegna un campione di ciclo con Hz>0
     e mandata alta mentre l'acqua dell'impianto (INDOOR, in tempo reale) dice che la pdc e' ferma da minuti. Il campione con
     Hz>0 si scarta se la sua mandata e' lontana piu' di 'soglia' gradi da TUTTE le letture dell'acqua nei 2 minuti prima e dopo.
     Una sola lettura non basta: quando la valvola cambia, l'acqua crolla di 15 gradi in pochi secondi."""
@@ -4923,8 +5522,9 @@ def campioni_freq(db, da, a, soglia=5.0):
     if not acqua or not mandata:
         return freq
     at = [t for t, _ in acqua]
+    storia = db.storia_fonte()
     for ts, hz in list(freq.items()):
-        if hz <= 0 or ts not in mandata:
+        if hz <= 0 or ts not in mandata or not ritardata(storia, ts):
             continue
         vicine = [v for _, v in acqua[bisect.bisect_left(at, ts - 120):bisect.bisect_right(at, ts + 120)]]
         if vicine and all(abs(mandata[ts] - v) > soglia for v in vicine):
@@ -4935,13 +5535,14 @@ def campioni_freq(db, da, a, soglia=5.0):
 MODI_ESTENSIONE = 6 * 3600     # quanto si guarda oltre i bordi della finestra per trovare inizio e fine veri del primo e dell'ultimo tratto
 
 
-def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=300, estendi=True):
+def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
     """Cosa stava facendo la pdc, a intervalli di 5 minuti.
     casa = riscaldamento casa, acs = acqua calda, riposo, nodati.
     Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA."""
     ora = int(ora or time.time())
     a = min(int(a), ora)
     da = int(da)
+    passo = passo or tempo(db, "passo", da, a)
     if a <= da:
         return {"segmenti": [], "minuti": {m: 0 for m in MODI}, "reali": [], "gruppi": []}
     inizio = da - da % passo
@@ -4951,6 +5552,7 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=300, estendi=True):
     cambi = q_cambi(db, "pdc.valvola", inizio, a)
     cella, celle = inizio, []
     noto = None  # (fine cella, modo) dell'ultimo campione vero del compressore
+    in_ritardo = ritardata(db.storia_fonte(), ora)
     while cella < a:
         fine = cella + passo
         j = bisect.bisect_left(freq_ts, cella)
@@ -4962,8 +5564,8 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=300, estendi=True):
         elif campione is not None and freq[campione] > 0:
             modo = "casa" if stato_a(cambi, campione) in (None, "room") else "acs"
         elif (campione is None and cella >= ora - 600 and noto and noto[1] in ("casa", "acs")
-              and cella - noto[0] <= 600):
-            # ultimi minuti: il campione del compressore arriva da SmartThings con parecchi minuti di
+              and cella - noto[0] <= 600 and in_ritardo):
+            # ultimi minuti: il campione del compressore puo' arrivare con parecchi minuti di
             # ritardo, quindi non e' ancora presente. Si tiene lo stato dell'ultimo campione VERO
             # (non quello di celle gia' dedotte), purche' recente.
             modo = noto[1]
@@ -5038,7 +5640,7 @@ def _fsv(ult, codice):
 
 def zona_curva(ult):
     """Quale curva climatica sta usando la pompa: (1 o 2, da dove lo so). Il codice 2041 la sceglie (1 = zona 1,
-    pavimento; 2 = zona 2, ventilconvettori), ma SmartThings non lo comunica per tutte le pompe: senza, si assume
+    pavimento; 2 = zona 2, ventilconvettori), ma non tutte le fonti lo comunicano: senza, si assume
     la zona 1, che e' quella di default."""
     z = _fsv(ult, "2041")
     if z in (1.0, 2.0):
@@ -5062,10 +5664,12 @@ def dati_curva(db, ult, da, a, esterna_ora):
         passo = len(punti) / 300
         punti = [punti[int(i * passo)] for i in range(300)]
     curva = (t1, m1, t2, m2)
+    r = ult.get("risc.mandata_obiettivo")      # la pompa dice a che mandata punta: meglio della formula
+    vera = r[2] if r and r[2] is not None and time.time() - r[1] <= tempo(db, "buco", da, a) else None
+    attesa = vera if vera is not None else mandata_calcolata(curva, esterna_ora) if esterna_ora is not None else None
     return {"basso": {"esterna": t1, "mandata": m1}, "alto": {"esterna": t2, "mandata": m2},
             "zona": zona, "zona_fonte": fonte, "punti": punti, "lungo": a - da > 86400,
-            "ora": {"esterna": esterna_ora,
-                    "mandata": mandata_calcolata(curva, esterna_ora) if esterna_ora is not None else None}}
+            "ora": {"esterna": esterna_ora, "mandata": attesa, "vera": vera is not None}}
 
 
 # --------------------------------------------------------------------------
@@ -5118,11 +5722,11 @@ NOMI_MODO_ACS = {"std": "Standard", "eco": "Eco", "power": "Potenza", "force": "
 
 
 def modo_istantaneo(db, ora, tol, valvola):
-    """Cosa fa la pdc ADESSO. I campioni del compressore arrivano da SmartThings con minuti di ritardo (e piu' di rado quando
+    """Cosa fa la pdc ADESSO. Con una fonte in ritardo i campioni del compressore arrivano dopo minuti (e piu' di rado quando
     la pdc e' ferma), l'acqua dell'impianto (INDOOR) invece e' in tempo reale: la si usa per anticipare i cambi di stato,
     ma solo guardando cosa fa l'acqua IN QUESTO MOMENTO (sale o scende), mai cosa e' successo 15 minuti fa."""
     modo = modo_corrente(db, ora, tol)
-    if valvola is None:
+    if valvola is None or not ritardata(db.storia_fonte(), ora):
         return modo
     acqua = q_serie(db, "risc.acqua", ora - 900, ora)
     if len(acqua) < 3:
@@ -5929,8 +6533,8 @@ def api_dashboard(app, q):
     out = cornice(app, ora)
     out.update({
         "da": da, "a": a,
-        "modo": modo, "accesso_st": info_accesso_st(app),
-        "refresh": info_refresh(app),
+        "modo": modo,
+        "refresh": app.fonte["refresh"](app) if "refresh" in app.fonte else {"attivo": False, "stato": "spento"},
         "meteo": meteo_info(app),
         "riscaldamento": {
             "stato": stato_risc, "temp": acqua,
@@ -5976,15 +6580,12 @@ def api_dashboard(app, q):
 # Pezzo 3: Analisi (grafici storici) ed Efficienza (COP, energia, cicli)
 # --------------------------------------------------------------------------
 
-def info_accesso_st(app):
-    """Come si autentica SmartThings: OAuth (si rinnova da solo) o token personale (24 ore)."""
+def info_accesso(app):
+    """Come si autentica la fonte dei dati (None se non ha un accesso)."""
     if app.demo:
-        return {"tipo": "demo"}
-    if not app.token_st.usa_pat():
-        oa = app.cfg.leggi()["smartthings"]["oauth"]
-        return {"tipo": "oauth", "scade": int(float(oa.get("expires_at") or 0)) or None}
-    eta = app.token_st.eta_pat_ore()
-    return {"tipo": "pat", "eta_ore": round(eta, 1) if eta is not None else None}
+        return {"tipo": "demo", "testo": "Demo"}
+    f = app.fonte.get("accesso")
+    return f(app) if f else None
 
 
 def ultimo_ciclo(db, ora):
@@ -6012,22 +6613,10 @@ def ultimo_ciclo(db, ora):
     return {"inizio": i, "fine": f, "modo": "+".join(modi), "kwh": kwh if kwh and kwh > 0 else None}
 
 
-def info_refresh(app):
-    """Stato del 'refresh' dei dati del compressore (smartthings.refresh): {attivo, stato, ogni, inviati, ultimo, messaggio}."""
-    try:
-        cfg = (app.cfg.leggi()["smartthings"].get("refresh")) or {}
-        sv = next((x for x in app.servizi if x.sigla == "st"), None)
-        i = getattr(sv, "refresh_info", None) or {}
-        return {"attivo": bool(cfg.get("attivo")), "stato": i.get("stato", "spento"), "ogni": max(30, int(cfg.get("ogni_secondi") or 60)),
-                "inviati": i.get("inviati", 0), "ultimo": i.get("ultimo"), "messaggio": i.get("messaggio")}
-    except Exception:
-        return {"attivo": False, "stato": "spento"}
-
-
 def ritardo_ciclo(db, ora):
     """Ritardo con cui arrivano i campioni del compressore, ultime 24 h: {n, tipico_min, max_min} (None se pochi dati)."""
     v = sorted(x for _, x in q_serie(db, "diag.ritardo_ciclo", ora - 86400, ora))
-    if len(v) < 5:
+    if len(v) < 5 or not ritardata(db.storia_fonte(), ora):
         return None
     return {"n": len(v), "tipico_min": round(v[len(v) // 2] / 60, 1), "max_min": round(v[-1] / 60, 1)}
 
@@ -6118,6 +6707,8 @@ def cornice(app, ora):
                for s in app.servizi]
     r = ult.get("acs.temperatura")
     return {"ora": ora, "demo": app.demo, "intervallo": app.intervallo_pdc(), "servizi": servizi,
+            "fonte": {"nome": app.fonte["nome"], "comanda": "comandi" in app.fonte,
+                      "avvisi": {c: t for f in FONTI.values() for c, t in f.get("avvisi_brevi", {}).items()}},
             "ultimo_ok": max([s["ultimo_ok"] or 0 for s in servizi] + [r[1] if r else 0]),
             "eventi": [{"ts": e[0], "codice": e[1], "livello": e[2], "testo": e[3]}
                        for e in app.db.eventi_recenti(30) if e[4] is None]}
@@ -6155,7 +6746,7 @@ def q_griglia(db, serie, da, a, n):
 
 
 def q_potenza_a_gradini(db, da, a):
-    """Potenza elettrica come 'gradini': ogni rapporto di SmartThings vale per la sua finestra (inizio-fine) ed e' una media,
+    """Potenza elettrica come 'gradini': ogni rapporto di consumo vale per la sua finestra (inizio-fine) ed e' una media,
     non un istante. Cosi' la linea e' continua e dice la verita' (prima: un punto ogni ~15 min, spezzato in tanti pezzetti)."""
     righe = db.tutti("SELECT p.ts, p.valore, f.valore FROM misure p LEFT JOIN misure f ON f.serie='en.finestra_s' AND f.ts=p.ts "
                      "WHERE p.serie='pot.watt' AND p.ts BETWEEN ? AND ? ORDER BY p.ts", int(da), int(a) + 3 * 3600)
@@ -6378,7 +6969,8 @@ def target_mandata_punti(db, vecchi, da, a, n):
         if None in v or v[1] <= v[0]:
             continue
         nuovi.append([t, mandata_calcolata((v[0], v[2], v[1], v[3]), est)])
-    return prima + nuovi
+    veri = dict(q_griglia(db, "risc.mandata_obiettivo", da2, a, n)[0])      # dove c'e' il dato della pompa, vince
+    return prima + sorted([t, v] for t, v in {**dict(nuovi), **veri}.items())
 
 
 @api("/api/analisi")
@@ -6418,12 +7010,25 @@ def _celle(db, serie, da, a, passo):
 
 
 KW_PER_LMIN_K = 0.0698      # 4,186 kJ/(kg*K) / 60 : acqua, 1 L ~ 1 kg
+def _celle_contatore(db, serie, da, a, passo):
+    """{cella: aumento} di un contatore che cresce, solo dove la lettura prima e' vicina (oltre il "buco" della fonte
+    non si sa a quale fetta di tempo dare l'aumento)."""
+    buco = tempo(db, "buco", da, a)
+    out, prima = {}, None
+    for b, ts, v in db.tutti("SELECT (ts-?)/? AS b, MAX(ts), MAX(valore) FROM misure WHERE serie=? AND ts>=? AND ts<? "
+                             "GROUP BY b ORDER BY b", da - buco, passo, serie, da - buco, a):
+        cella = b - buco // passo
+        if prima and cella >= 0 and ts - prima[0] <= buco:
+            out[cella] = max(0.0, v - prima[1])
+        prima = (ts, v)
+    return out
 
 
-def cicli_compressore(db, da, a, ora, gap=900):
+def cicli_compressore(db, da, a, ora):
     """Cicli del compressore letti direttamente dai campioni (risoluzione ~2 minuti, non 5):
     [(inizio, fine, modo)] con modo casa/acs secondo la valvola all'inizio. Esclude il ciclo ancora in corso."""
     da, a = int(da), min(int(a), int(ora))
+    gap, dura = tempo(db, "buco", da, a), tempo(db, "campione", da, a)
     camp = q_serie(db, "ciclo.freq_compressore", da - gap, a)
     cambi = q_cambi(db, "pdc.valvola", da - gap, a)
     cicli, inizio, ultimo = [], None, None
@@ -6434,7 +7039,7 @@ def cicli_compressore(db, da, a, ora, gap=900):
     for ts, hz in camp:
         if hz > 0:
             if inizio is not None and ts - ultimo > gap:      # buco nei dati: il ciclo era finito
-                chiudi(ultimo + 120)
+                chiudi(ultimo + dura)
                 inizio = None
             if inizio is not None and (stato_a(cambi, ts) in (None, "room")) != (stato_a(cambi, inizio) in (None, "room")):
                 chiudi(ts)                                   # la valvola ha cambiato destinazione: altro ciclo
@@ -6446,7 +7051,7 @@ def cicli_compressore(db, da, a, ora, gap=900):
             chiudi(ts)
             inizio = None
     if inizio is not None and int(ora) - ultimo > gap:
-        chiudi(ultimo + 120)
+        chiudi(ultimo + dura)
     return cicli
 
 
@@ -6680,11 +7285,12 @@ def cop_approssimato(dt_casa, dt_acs):
     return any(x is not None and x < COP_DT_MIN for x in (dt_casa, dt_acs))
 
 
-def calcola_efficienza(db, da, a, tol, ora, passo=300):
+def calcola_efficienza(db, da, a, tol, ora, passo=None):
     """Per ogni giorno locale: energia elettrica e calore prodotto stimato (portata x salto termico)
     separati tra riscaldamento casa e acqua calda, COP, cicli. Il calore e' una STIMA."""
     da = int(da)
     a = min(int(a), int(ora))
+    passo = passo or tempo(db, "passo", da, a)
     modi = calcola_modi(db, da, a, tol, ora, passo, estendi=False)
     modo_cella = {}
     for s0, s1, m in modi["segmenti"]:
@@ -6695,6 +7301,11 @@ def calcola_efficienza(db, da, a, tol, ora, passo=300):
     freq, portata = _celle(db, "ciclo.freq_compressore", da, a, passo), _celle(db, "ciclo.portata", da, a, passo)
     mand, rit = _celle(db, "ciclo.mandata", da, a, passo), _celle(db, "ciclo.ritorno", da, a, passo)
     pot, est = _celle(db, "pot.watt", da, a, passo), _celle(db, "ciclo.esterna", da, a, passo)
+    calore_vero = _celle_contatore(db, "en.calore_wh", da, a, passo)    # dove manca, il calore si stima
+    celle_calore = {"misurato": 0, "stimato": 0}
+    storia = db.storia_fonte()      # con una fonte in ritardo il contatore va a scatti: non si divide fra le fette
+    el_vera = {i: wh / 1000.0 for i, wh in _celle_contatore(db, "en.totale_wh", da, a, passo).items()
+               if not ritardata(storia, da + i * passo)}
     giorni, bins = {}, {"casa": {}, "acs": {}}
     coperte = {"casa": 0, "acs": 0}
     totali_celle = {"casa": 0, "acs": 0}
@@ -6714,19 +7325,25 @@ def calcola_efficienza(db, da, a, tol, ora, passo=300):
             continue
         if i in est:
             g["est"].append(est[i])
-        w = pot.get(i)
-        if w is not None:
-            g["el"][m] += w / 1000.0 * ore_h
+        kwh_el = el_vera[i] if i in el_vera else pot[i] / 1000.0 * ore_h if i in pot else None
+        if kwh_el is not None:
+            g["el"][m] += kwh_el
         if m in ("casa", "acs"):
             g["min"][m] += passo // 60
             totali_celle[m] += 1
-            if w is not None and i in portata and i in mand and i in rit and freq.get(i, 0) > 0:
-                kw = max(0.0, KW_PER_LMIN_K * portata[i] * (mand[i] - rit[i]))
-                kwh_el, kwh_th = w / 1000.0 * ore_h, kw * ore_h
+            vero = calore_vero.get(i)
+            stimabile = i in portata and i in mand and i in rit and freq.get(i, 0) > 0
+            if kwh_el is not None and (vero is not None or stimabile):
+                if vero is not None:
+                    kwh_th = vero / 1000.0
+                    celle_calore["misurato"] += 1
+                else:
+                    kwh_th = max(0.0, KW_PER_LMIN_K * portata[i] * (mand[i] - rit[i])) * ore_h
+                    celle_calore["stimato"] += 1
+                    g["dt"][m][0] += max(0.0, mand[i] - rit[i])      # salto termico medio: serve a dire quanto e' (im)preciso il COP
+                    g["dt"][m][1] += 1
                 g["calore"][m] += kwh_th
                 g["el_cop"][m] += kwh_el
-                g["dt"][m][0] += max(0.0, mand[i] - rit[i])      # salto termico medio: serve a dire quanto e' (im)preciso il COP
-                g["dt"][m][1] += 1
                 coperte[m] += 1
                 if i in est and kwh_el > 0:
                     b = int(math.floor(est[i] / 2.0)) * 2
@@ -6771,9 +7388,10 @@ def calcola_efficienza(db, da, a, tol, ora, passo=300):
     curva_cop = {}
     for m in ("casa", "acs"):
         curva_cop[m] = [{"da": b, "a": b + 2, "cop": round(d[0] / d[1], 2), "ore": round(d[2] * ore_h, 1)}
-                        for b, d in sorted(bins[m].items()) if d[2] >= 6 and d[1] > 0]
+                        for b, d in sorted(bins[m].items()) if d[2] * passo >= 1800 and d[1] > 0]     # almeno mezz'ora di dati
     return {
         "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbrinamenti, "sbr": sbr, "cop_dt_min": COP_DT_MIN,
+        "calore": "stimato" if not celle_calore["misurato"] else "in parte" if celle_calore["stimato"] else "misurato",
         "tot": {"el_casa": round(tot["el"]["casa"], 1), "el_acs": round(tot["el"]["acs"], 1),
                 "el_riposo": round(tot["el"]["riposo"], 1),
                 "calore_casa": round(tot["calore"]["casa"], 1), "calore_acs": round(tot["calore"]["acs"], 1),
@@ -7539,12 +8157,6 @@ class RaccoltaDemo(threading.Thread):
 import fnmatch
 
 TITOLI = {
-    "st_conn_rete": "Collegamento a SmartThings (internet)",
-    "st_conn_auth": "Accesso a SmartThings (token)",
-    "st_conn_pagamento": "Servizio SmartThings (piano a pagamento?)",
-    "st_conn_limite": "Limite di richieste SmartThings",
-    "st_conn_server": "Server SmartThings",
-    "st_conn_richiesta": "Richiesta a SmartThings",
     "nt_conn_rete": "Collegamento a Netatmo (internet)",
     "nt_conn_auth": "Accesso a Netatmo (token)",
     "nt_conn_pagamento": "Servizio Netatmo",
@@ -7552,14 +8164,9 @@ TITOLI = {
     "nt_conn_server": "Server Netatmo",
     "nt_conn_richiesta": "Richiesta a Netatmo",
     "nt_webhook": "Webhook Netatmo",
-    "st_config": "Configurazione SmartThings",
     "nt_config": "Configurazione Netatmo",
-    "st_script": "Script (lettura SmartThings)",
     "nt_script": "Script (lettura Netatmo)",
     "pannello_script": "Controlli automatici del pannello",
-    "st_pat": "Token personale SmartThings",
-    "st_pdc_offline": "Pompa di calore offline",
-    "st_ciclo_formato": "Formato dei dati ciclo",
     "nessun_dato": "Dati dalla PdC",
     "pdc_ferma_con_richiesta": "Pompa ferma con richiesta di calore",
     "casa_fredda": "Temperatura in casa",
@@ -7574,6 +8181,7 @@ TITOLI = {
     "sbrinamento_inizio": "Sbrinamento iniziato",
     "sbrinamento_fine": "Sbrinamento finito",
     "finestre_chiudi": "Puoi chiudere le finestre",   # VENT
+    **{c: n for f in FONTI.values() for c, n in f.get("avvisi", {}).items()},     # gli avvisi delle fonti
 }
 
 MESSAGGI_DEFAULT = {
@@ -7598,7 +8206,7 @@ MESSAGGI_DEFAULT = {
 
 ALLARMI_DEFAULT = {
     "_nota": "Ogni allarme si spegne con \"attivo\": false. I minuti sono 'da quanto tempo la condizione deve durare'. "
-             "Per spegnere anche gli allarmi di collegamento aggiungi una voce col codice (o con * : \"st_conn_*\"): "
+             "Per spegnere anche gli allarmi di collegamento aggiungi una voce col codice (o con * : \"nt_conn_*\"): "
              "{\"attivo\": false}. Gli allarmi compaiono sempre anche nel pannello; qui decidi solo cosa va su Telegram.",
     "nessun_dato": {"attivo": True, "minuti": 20},
     "pdc_ferma_con_richiesta": {"attivo": True, "minuti": 60},
@@ -7944,6 +8552,7 @@ class Sentinella(threading.Thread):
         self.da = {}          # nome regola -> da quando la condizione e' vera (ts) o None
         self.falso_da = {}    # codice -> da quando la condizione e' falsa
         self.ult_cop = 0
+        self.avvio, self.ferme = time.time(), []     # salute della fonte (vedi salute)
         self.cop_cond = False
         self.sbr_primo = True   # primo controllo dopo l'avvio: uno sbrinamento gia' in corso non si riannuncia
         self.vent_primo = True  # VENT: idem per un «puoi chiudere» gia' comparso prima dell'avvio
@@ -7953,6 +8562,7 @@ class Sentinella(threading.Thread):
         while not self.fermo.is_set():
             try:
                 self.valuta()
+                self.salute()
                 self.avvisa_sbrinamento()
                 self.avvisa_finestre()   # VENT
                 self.app.eventi.chiudi("pannello_script")
@@ -7967,6 +8577,19 @@ class Sentinella(threading.Thread):
                 except Exception:
                     log.exception("non riesco nemmeno a segnalare l'errore (database non scrivibile?)")
             self.fermo.wait(60)
+
+    def salute(self):
+        """Nel registro, quando cambia: quali dati che la fonte deve mandare sono fermi (o non sono mai arrivati)."""
+        ora, fonte = time.time(), self.app.fonte
+        if ora - self.avvio < 900:      # all'avvio i dati sono quelli di prima: si aspetta
+            return
+        ult = self.app.db.ultimi_dict()
+        limite = max(3600, fonte["tempi"]["buco"])
+        ferme = [s for s in fonte.get("attese", []) if s not in ult or ora - ult[s][1] > limite]
+        if ferme != self.ferme:
+            quando = {s: f"{(ora - ult[s][1]) / 3600:.0f} h fa" if s in ult else "mai arrivato" for s in ferme}
+            log.info("%s, dati fermi: %s", fonte["nome"], ", ".join(f"{s} ({quando[s]})" for s in ferme) or "nessuno, tutto di nuovo in arrivo")
+            self.ferme = ferme
 
     # ----- utilita' -----
     def durata(self, nome, cond, ora):
@@ -8014,9 +8637,10 @@ class Sentinella(threading.Thread):
 
         if on("nessun_dato"):
             r = al["nessun_dato"]
-            ts = ult.get("acs.temperatura", (None, 0))[1] or 0
-            causa_nota = any(db.evento_aperto(c) for c in ("st_pdc_offline", "st_config")) or \
-                any(e[1].startswith("st_conn_") and e[4] is None for e in db.eventi_recenti(30))
+            ts = ult.get("acs.temperatura", (None, 0))[1] or db.cambio_fonte()     # dopo un cambio il silenzio si conta da li'
+            collegamento = f"{app.fonte.get('sigla')}_conn_"
+            causa_nota = any(db.evento_aperto(c) for c in app.fonte.get("spiegano_silenzio", [])) or \
+                any(e[1].startswith(collegamento) and e[4] is None for e in db.eventi_recenti(30))
             vecchio = ora - ts > float(r["minuti"]) * 60
             if ts and vecchio and not causa_nota:
                 m = round((ora - ts) / 60)
@@ -8078,7 +8702,7 @@ class Sentinella(threading.Thread):
             fuori = in_casa and att is not None and man is not None and abs(man - att) > lim
             m = self.durata("mandata", fuori, ora)
             self.imposta("mandata_lontana", m >= float(r["minuti"]),
-                         f"La mandata è {num_it(man)} °C, la curva prevede {num_it(att)} °C (scarto oltre "
+                         f"La mandata è {num_it(man)} °C, {'la pompa punta a' if curva['ora']['vera'] else 'la curva prevede'} {num_it(att)} °C (scarto oltre "
                          f"{num_it(lim)} °C).")
 
         if on("acs_bassa") and pdc_on:
@@ -8108,7 +8732,7 @@ class Sentinella(threading.Thread):
             if valido:
                 self.cop_cond = cop < float(r["sotto"]) if not self.cop_cond else cop < float(r["sotto"]) + 0.3
             self.imposta("cop_basso", valido and self.cop_cond,
-                         f"Negli ultimi giorni il COP stimato è {num_it(cop, 2)} (soglia {num_it(r['sotto'])}): "
+                         f"Negli ultimi giorni il COP{'' if e['calore'] == 'misurato' else ' stimato'} è {num_it(cop, 2)} (soglia {num_it(r['sotto'])}): "
                          "la pompa rende meno del solito.")
 
     # ----- sbrinamento: due avvisi informativi (inizio e fine), sempre senza suoneria -----
@@ -8306,7 +8930,7 @@ DESCRIZIONI_ALLARME = {
     "portata_bassa": "Poca acqua nel circuito (filtro, aria, valvole).",
     "mandata_lontana": "La mandata è lontana da quella prevista dalla curva climatica, con una soglia per sopra e una per sotto.",
     "acs_bassa": "L'acqua calda sanitaria è troppo fredda.",
-    "cop_basso": "L'efficienza stimata (COP) è bassa.",
+    "cop_basso": "L'efficienza (COP) è bassa.",
     "sbrinamenti_frequenti": "Troppi sbrinamenti ravvicinati.",
     "sbrinamento_inizio": "Un messaggio, senza suoneria, quando la pompa entra in sbrinamento.",
     "sbrinamento_fine": "Un messaggio, senza suoneria, quando lo sbrinamento finisce (durata e consumo).",
@@ -8368,19 +8992,7 @@ def schema_impostazioni():
             _c("telegram.messaggi.sbrinamento_fine", "lungo", "Sbrinamento finito", "Segnaposto: {impianto} {durata} {consumo}."),
             _c("telegram.messaggi.finestre_chiudi", "lungo", "Puoi chiudere le finestre", "Segnaposto: {impianto} {calo} {um}."),   # VENT
         ]},
-        {"id": "collegamenti", "titolo": "SmartThings (pompa di calore)", "nota": "I token che si rinnovano da soli (OAuth) non si modificano qui.",
-         "campi": [
-            _c("smartthings.device_id", "testo", "ID della pompa di calore"),
-            _c("smartthings.pat", "segreto", "Token personale (PAT, dura 24 ore)", "Usato solo se l'OAuth non è configurato."),
-            _c("generale.intervallo_pdc_secondi", "int", "Leggi la pompa ogni (secondi)", "Minimo 20.", min=20, max=3600),
-        ]},
-        {"id": "refresh", "titolo": "Dati più freschi (refresh)", "nota": "SmartThings consegna i dati del compressore con 4-5 minuti di ritardo. "
-         "Con questa opzione, solo mentre la pompa lavora, il pannello le manda il comando «refresh» (non cambia nessuna impostazione) e a volte "
-         "i dati arrivano molto prima. Serve il permesso di comando del token (x:devices:*). È una prova: migliora, non elimina il ritardo.",
-         "campi": [
-            _c("smartthings.refresh.attivo", "bool", "Chiedi alla pompa di aggiornare i dati mentre lavora"),
-            _c("smartthings.refresh.ogni_secondi", "int", "Manda il refresh ogni (secondi)", "Minimo 30, consigliato 60.", min=30, max=600),
-        ]},
+        *[dict(s, fonte=i) for i, f in FONTI.items() for s in f.get("impostazioni", [])],     # sezioni delle fonti (conf.json)
         {"id": "netatmo", "titolo": "Netatmo (Smarther)", "campi": [
             _c("netatmo.home_id", "testo", "ID della casa"),
             _c("netatmo.room_id", "testo", "ID della stanza (Smarther)"),
@@ -8413,7 +9025,7 @@ def schema_impostazioni():
         {"id": "dispositivi", "titolo": "Dispositivi", "nota": "Per la pagina Dispositivi. Tutto facoltativo. I loghi non li fornisco io: "
          "metti i tuoi file nella cartella \"dati/loghi\" (smarther.svg, samsung.svg, netatmo.svg, bticino.svg; "
          "vanno bene anche .png).", "campi": [
-            _c("dispositivi.ip_pdc", "testo", "IP della pompa di calore", "Per es. 192.168.1.50. SmartThings non lo dice: "
+            _c("dispositivi.ip_pdc", "testo", "IP della pompa di calore", "Per es. 192.168.1.50. La pompa non lo comunica: "
                "serve solo per mostrarlo nella pagina Dispositivi."),
             _c("dispositivi.mac_pdc", "testo", "MAC della pompa di calore", "Per es. 28:6B:B4:00:00:00. Lo trovi nel router."),
             _c("dispositivi.ip_smarther", "testo", "IP dello Smarther", "Per es. 192.168.1.51."),
@@ -8528,7 +9140,8 @@ def stato_collegamenti(app, ora):
     return {
         "versione": VERSIONE, "python": sys.version.split()[0], "demo": app.demo,
         "avviato": int(AVVIO), "porta": cfg["generale"]["porta"], "cartella": str(app.base),
-        "smartthings": {**sv("st"), "accesso": info_accesso_st(app)},
+        "fonte": {"nome": app.fonte["nome"], **sv(app.fonte.get("sigla")), "accesso": info_accesso(app)} if "lettore" in app.fonte else None,
+        "fonte_dal": {"nome": app.fonte["nome"], "ts": app.db.cambio_fonte()} if app.db.cambio_fonte() else None,
         "netatmo": {**sv("nt"), "token_scade": int(float(nt.get("expires_at") or 0)) or None,
                     "configurato": bool(nt.get("client_id") and nt.get("refresh_token"))},
         "telegram": {"abilitato": bool(cfg["telegram"]["abilitato"]), "attivo": tg.attivo(), "problema": err,
@@ -8544,6 +9157,7 @@ def api_impostazioni(app, q):
     ora = int(time.time())
     cfg = app.cfg.leggi()
     sezioni, allarmi = schema_impostazioni()
+    sezioni = [s for s in sezioni if s.get("fonte", app.fonte_id) == app.fonte_id]   # le sezioni di una fonte spenta non si vedono
     for s in sezioni + allarmi:
         for c in s["campi"]:
             v = _leggi_percorso(cfg, c["chiave"])
@@ -8817,7 +9431,7 @@ BACKUP_DEFAULT = {
     "bucket": "",
     "rclone_config": "",
 }
-SERIE_CUMULATIVE = ("en.totale_wh",)     # contatori che crescono: si tiene l'ultimo valore, non la media
+SERIE_CUMULATIVE = ("en.totale_wh", "en.calore_wh")     # contatori che crescono: si tiene l'ultimo valore, non la media
 
 
 def compatta_storico(db, giorni, minuti, ora=None, elimina_blob=True, blocco_giorni=5, progresso=None):
@@ -8877,7 +9491,7 @@ def _rclone(c, *argomenti):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise ErroreBackup(f"rclone non eseguito ({e})")
+        raise ErroreBackup(f"rclone non eseguito ({e})") from e
     if r.returncode:
         righe = [x for x in r.stderr.splitlines() if x.strip()]
         errore = next((x for x in righe if "ERROR" in x or "Error" in x), righe[-1] if righe else f"codice {r.returncode}")
@@ -9157,7 +9771,7 @@ def cmd_ripristina(app, leggi=input):
             os.replace(tmp, dbp)
             print(f"Fatto: il database e' tornato a {scelta_f.name}.")
             if cfg_c:
-                print("\nNella copia c'e' anche config.json. ATTENZIONE: i token rinnovabili (Netatmo, SmartThings OAuth) in una copia vecchia "
+                print("\nNella copia c'e' anche config.json. ATTENZIONE: i token rinnovabili (Netatmo e quelli della fonte dei dati) in una copia vecchia "
                       "possono essere scaduti o gia' usati, e il pannello poi non si collega piu'.")
                 if leggi("Rimetto anche config.json? (s/N): ").strip().lower() in ("s", "si", "y", "yes"):
                     shutil.copy2(app.cfg.path, cart / f"prima-del-ripristino-{stamp}-config.json")
@@ -9322,6 +9936,10 @@ def _scheda_pdc(app, ult, cfg, ora, tol):
     except ValueError:
         pass
     agg = t("info.pdc.aggiornamento")
+    e = app.fonte.get("dispositivi", {})     # etichette e righe che esistono solo per la fonte in uso
+    id_dev = cfg
+    for k in e.get("id_config", []):
+        id_dev = id_dev.get(k) or {}
     gruppi = [
         {"titolo": "Identità", "righe": [
             _riga("Nome", t("info.pdc.nome")),
@@ -9330,28 +9948,28 @@ def _scheda_pdc(app, ult, cfg, ora, tol):
             _riga("Tipo", t("info.pdc.descrizione")),
             _riga("Anno di rilascio", anno),
             _riga("Numero di serie", t("info.pdc.seriale"), "c",
-                  nota="" if t("info.pdc.seriale") else "SmartThings non lo comunica."),
+                  nota="" if t("info.pdc.seriale") else e.get("seriale_mancante", "")),
             _riga("Codice modello completo", t("info.pdc.modello"), "c"),
         ]},
         {"titolo": "Versioni", "righe": [
             _riga("Firmware modulo Wi-Fi", t("info.pdc.firmware")),
             *_versioni_pdc(t("info.pdc.versioni")),
             _riga("Piattaforma", t("info.pdc.piattaforma")),
-            _riga("Driver SmartThings", t("info.pdc.driver")),
+            *([_riga(e["info.pdc.driver"], t("info.pdc.driver"))] if "info.pdc.driver" in e else []),
             _riga("Aggiornamento disponibile",
                   "Sì" if agg == "true" else "No" if agg == "false" else None, "b",
                   "warn" if agg == "true" else "no"),
         ]},
         {"titolo": "Identificativi", "righe": [
-            _riga("ID SmartThings", cfg["smartthings"].get("device_id") or None, "c"),
+            *([_riga(e["id"], id_dev or None, "c")] if "id" in e else []),
             _riga("ID OCF", t("info.pdc.id_ocf"), "c"),
             _riga("ID profilo", t("info.pdc.vid"), "c"),
-            _riga("Registrata su SmartThings", int(t("info.pdc.registrata")) if (t("info.pdc.registrata") or "").isdigit() else None, "d"),
+            *([_riga(e["registrata"], int(t("info.pdc.registrata")) if (t("info.pdc.registrata") or "").isdigit() else None, "d")] if "registrata" in e else []),
         ]},
         {"titolo": "Rete", "righe": _riga_rete(cfg["dispositivi"].get("ip_pdc", ""), _mac_normale(cfg["dispositivi"].get("mac_pdc", "")))},
     ]
     r = ult.get("acs.temperatura")
-    return {"id": "pdc", "titolo": "Pompa di calore", "sotto": "Samsung EHS · via SmartThings",
+    return {"id": "pdc", "titolo": "Pompa di calore", "sotto": e.get("sotto", f"Samsung EHS · via {app.fonte['nome']}"),
             "loghi": ["samsung"], "marca": "Samsung",
             "stato": {"testo": testo, "cls": cls}, "ultimo_dato": r[1] if r else None, "gruppi": gruppi}
 
@@ -9474,7 +10092,8 @@ def _testo_programma(raw):
 STORICO_SERIE = {
     "info.pdc.firmware": ("Pompa di calore", "Firmware modulo Wi-Fi"),
     "info.pdc.versioni": ("Pompa di calore", "Software e firmware schede"),
-    "info.pdc.driver": ("Pompa di calore", "Driver SmartThings"),
+    "info.pdc.driver": ("Pompa di calore", next((f["dispositivi"]["info.pdc.driver"] for f in FONTI.values()
+                                                  if "info.pdc.driver" in f.get("dispositivi", {})), "Driver")),
     "info.pdc.piattaforma": ("Pompa di calore", "Piattaforma"),
     "info.nt.firmware": ("Smarther", "Firmware"),
 }
@@ -9507,7 +10126,7 @@ def storico_versioni(app, massimo=40):
 
 
 # --------------------------------------------------------------------------
-# Impostazioni installatore (FSV): quello che la pompa comunica tramite SmartThings, in sola lettura
+# Impostazioni installatore (FSV): quello che la pompa comunica, in sola lettura
 # --------------------------------------------------------------------------
 # Codice: (nome, unita', valore di riferimento, minimo, massimo). Le etichette sono mie, in italiano; il significato
 # dei codici viene dal manuale Samsung EHS Mono (riassunto nella guida FSV di Dwellsee). Il valore di riferimento e'
@@ -9831,18 +10450,14 @@ def impostazioni_installatore(app, ult, cron_regolazioni=None):
 
 
 # --------------------------------------------------------------------------
-# Regolazioni: temperatura e modo dell'acqua calda, modo della pompa (comandi standard di SmartThings)
+# Regolazioni: temperatura e modo dell'acqua calda, modo della pompa
 # --------------------------------------------------------------------------
-REGOLAZIONI = {
-    "acs_setpoint": {"nome": "Temperatura obiettivo acqua calda", "gruppo": "Acqua calda", "comp": "main",
-                     "cap": "thermostatCoolingSetpoint", "cmd": "setCoolingSetpoint", "serie": "acs.setpoint",
-                     "tipo": "num", "unita": "°C"},
-    "acs_modo": {"nome": "Modo acqua calda", "gruppo": "Acqua calda", "comp": "main", "cap": "airConditionerMode",
-                 "cmd": "setAirConditionerMode", "serie": "pdc.modo", "tipo": "txt", "unita": ""},
-    "pompa_modo": {"nome": "Modo della pompa", "gruppo": "Pompa", "comp": "INDOOR", "cap": "airConditionerMode",
-                   "cmd": "setAirConditionerMode", "serie": "risc.modo", "tipo": "txt", "unita": ""},
+REGOLAZIONI = {     # come le scrive la fonte sta nel suo conf.json
+    "acs_setpoint": {"nome": "Temperatura obiettivo acqua calda", "gruppo": "Acqua calda", "serie": "acs.setpoint", "tipo": "num", "unita": "°C"},
+    "acs_modo": {"nome": "Modo acqua calda", "gruppo": "Acqua calda", "serie": "pdc.modo", "tipo": "txt", "unita": ""},
+    "pompa_modo": {"nome": "Modo della pompa", "gruppo": "Pompa", "serie": "risc.modo", "tipo": "txt", "unita": ""},
 }
-REG_MODI = {   # valore SmartThings, nome, avviso da mostrare nella conferma
+REG_MODI = {   # valore, nome, avviso da mostrare nella conferma
     "acs_modo": [("eco", "Eco", "Scalda con la sola pompa di calore e tiene l'acqua un po' più fredda (vedi FSV 5021)."),
                  ("std", "Standard", ""),
                  ("power", "Potenza", "Scalda più in fretta: la resistenza del bollitore, se c'è, parte subito."),
@@ -9915,7 +10530,7 @@ def api_dispositivi(app, q):
     cfg = app.cfg.leggi()
     cfg.setdefault("dispositivi", {})
     ult = app.db.ultimi_dict()
-    tol = max(900, int(app.intervallo_pdc() * 3))
+    tol = max(app.fonte["tempi"]["buco"], int(app.intervallo_pdc() * 3))
     out = cornice(app, ora)
     try:
         boost_riprendi(app)
@@ -9938,13 +10553,9 @@ def api_dispositivi(app, q):
 # ==========================================================================
 # PEZZO 9 (v0.10): COMANDI (accendi / spegni riscaldamento, acqua calda, Smarther)
 # ==========================================================================
-# Servono permessi di SCRITTURA sui token: SmartThings x:devices:* e Netatmo write_smarther.
+# Servono i permessi di SCRITTURA: quelli della fonte per la pompa, write_smarther di Netatmo per lo Smarther.
 # Senza, il comando viene rifiutato e il pannello lo dice in italiano; la lettura continua a funzionare.
 
-COMANDI_ST = {  # cosa -> (componente SmartThings, nome da mostrare)
-    "riscaldamento": ("INDOOR", "Riscaldamento casa"),
-    "acqua": ("main", "Acqua calda sanitaria"),
-}
 NOME_COMANDO = {"riscaldamento": "Riscaldamento casa", "acqua": "Acqua calda sanitaria", "smarther": "Termostato Smarther"}
 _lock_comandi = threading.Lock()
 _ultime_azioni = {}
@@ -9964,7 +10575,7 @@ def _servizio(app, sigla):
 
 
 def _sveglia_tra(sv, *ritardi):
-    """Fa rileggere il servizio dopo ciascun ritardo (secondi): SmartThings a volte e' lento ad aggiornare."""
+    """Fa rileggere il servizio dopo ciascun ritardo (secondi): il servizio a volte e' lento ad aggiornare."""
     for ritardo in ritardi:
         t = threading.Timer(ritardo, sv.sveglia.set)
         t.daemon = True
@@ -9978,17 +10589,6 @@ def _rileggi_dopo(app, sigla):
         return
     sv.ult_info = 0  # Netatmo: rilegge anche la modalita' della casa (homesdata)
     _sveglia_tra(sv, 4, 20)
-
-
-def _comando_st(app, cosa, acceso):
-    comp = COMANDI_ST[cosa][0]
-    cfg = app.cfg.leggi()["smartthings"]
-    sv = _servizio(app, "st")
-    dev = cfg.get("device_id") or (sv._trova_device() if sv else None)
-    if not dev:
-        raise ErroreAPI("richiesta", 0, "SmartThings: non trovo la pompa di calore.")
-    _posta_st(app, dev, {"component": comp, "capability": "switch", "command": "on" if acceso else "off"})
-    _rileggi_dopo(app, "st")
 
 
 def _nt_chiama(app, percorso, dati, come_json=False):
@@ -10112,6 +10712,16 @@ def _registra_comando(app, cosa, acceso, ip, esito):
              "acceso" if acceso else "spento", ip, esito)
 
 
+def _pompa(app):
+    """La scrittura sulla pompa della fonte in uso (None in demo). ErroreAPI se la fonte non sa comandare."""
+    if app.demo:
+        return None
+    apri = app.fonte.get("comandi")
+    if not apri:
+        raise ErroreAPI("richiesta", 0, "Con la fonte dei dati attuale la pompa non si può comandare.")
+    return apri(app)
+
+
 def esegui_comando(app, cosa, acceso, ip):
     """Un comando alla pompa o allo Smarther, con le stesse regole per tutti (pagina, plugin): -> {'ok': bool, 'errore'?}.
     'ip' dice da dove e' partito e finisce nel registro dei comandi."""
@@ -10126,7 +10736,7 @@ def esegui_comando(app, cosa, acceso, ip):
         if cosa == "smarther":
             metodo = _comando_nt(app, acceso)
         else:
-            _comando_st(app, cosa, acceso)
+            _pompa(app).accendi(cosa, acceso)
     except ErroreAPI as e:
         _registra_comando(app, cosa, acceso, ip, "non riuscito: " + e.messaggio)
         return {"ok": False, "errore": e.messaggio}
@@ -10161,117 +10771,14 @@ def elenco_comandi(app, massimo=100):
 # --------------------------------------------------------------------------
 # Modifica delle impostazioni installatore (FSV) dalla scheda Installatore
 # --------------------------------------------------------------------------
-# SmartThings espone gli FSV con la funzione samsungce.ehsFsvSettings. Il nome del comando e i suoi argomenti non sono
-# scritti da nessuna parte nel pannello: si chiede la definizione a SmartThings (una volta al giorno) e si costruisce
-# il comando da li'. Se la definizione non e' chiara, NON si scrive niente e si mostra cosa e' stato trovato.
-FSV_CAPABILITY = "samsungce.ehsFsvSettings"
-
-
-def _definizione_fsv(app, sv):
-    """La definizione della funzione FSV secondo SmartThings: dict. Si tiene in cache 24 ore."""
-    grezzo = app.db.meta_get("fsv_definizione")
-    ts = float(app.db.meta_get("fsv_definizione_ts", 0) or 0)
-    if grezzo and time.time() - ts < 86400:
-        try:
-            return json.loads(grezzo)
-        except ValueError:
-            pass
-    d = sv._get(f"/capabilities/{FSV_CAPABILITY}/1")
-    app.db.meta_set("fsv_definizione", json.dumps(d, ensure_ascii=False))
-    app.db.meta_set("fsv_definizione_ts", int(time.time()))
-    return d
-
-
-def _tipo(schema):
-    return (schema or {}).get("type") if isinstance(schema, dict) else None
-
-
-def _numero_per(schema, n):
-    return int(n) if _tipo(schema) == "integer" else n
-
-
-def costruisci_comando_fsv(defn, codice, valore):
-    """-> {'component','capability','command','arguments'}. Alza ErroreAPI (con la definizione) se non si capisce."""
-    cmds = defn.get("commands") if isinstance(defn, dict) else None
-    riassunto = json.dumps(cmds, ensure_ascii=False)[:700] if cmds else "nessun comando"
-
-    def non_capisco(perche):
-        return ErroreAPI("richiesta", 0, f"{perche} Non scrivo niente. Definizione trovata: {riassunto}")
-
-    if not isinstance(cmds, dict) or not cmds:
-        raise non_capisco("SmartThings non indica nessun comando per le impostazioni installatore.")
-    scelto = next((n for n in ("setFsvSettings", "setFsvSetting", "setFsvValue", "setValue") if n in cmds), None)
-    if not scelto:
-        c = [n for n in cmds if "fsv" in n.lower()] or [n for n in cmds if n.lower().startswith("set")]
-        if len(c) == 1:
-            scelto = c[0]
-    if not scelto:
-        raise non_capisco("Non so quale comando serve (ce ne sono diversi).")
-    args = cmds[scelto].get("arguments") or []
-    if len(args) == 1:
-        schema = args[0].get("schema") or {}
-        t = _tipo(schema)
-        elemento = schema.get("items") if t == "array" else schema if t == "object" else None
-        props = (elemento or {}).get("properties") if isinstance(elemento, dict) else None
-        if not isinstance(props, dict) or not props:
-            raise non_capisco("Il formato dell'argomento non e' quello che mi aspetto.")
-        oggetto = {}
-        for nome, sch in props.items():
-            low = nome.lower()
-            if low == "id" or low.endswith("id"):
-                oggetto[nome] = int(codice) if _tipo(sch) == "integer" else str(codice)
-            elif "value" in low and "min" not in low and "max" not in low:
-                oggetto[nome] = _numero_per(sch, valore)
-            elif nome in (elemento.get("required") or []):
-                raise non_capisco(f"Il comando richiede anche '{nome}', che non so cosa sia.")
-        if len(oggetto) < 2:
-            raise non_capisco("Non trovo dove mettere codice e valore.")
-        argomenti = [[oggetto] if t == "array" else oggetto]
-    elif len(args) == 2:
-        argomenti = []
-        for a in args:
-            low = str(a.get("name", "")).lower()
-            if low == "id" or low.endswith("id"):
-                argomenti.append(int(codice) if _tipo(a.get("schema")) == "integer" else str(codice))
-            elif "value" in low:
-                argomenti.append(_numero_per(a.get("schema"), valore))
-            else:
-                raise non_capisco(f"Argomento '{a.get('name')}' sconosciuto.")
-    else:
-        raise non_capisco("Il numero di argomenti non e' quello che mi aspetto.")
-    return {"component": "main", "capability": FSV_CAPABILITY, "command": scelto, "arguments": argomenti}
-
-
 def _registra_fsv(app, codice, prima, dopo, ip, esito):
     _scrivi_stato(app, f"fsvmod.{codice}", f"{prima}|{dopo}|{ip}|{_esito_txt(esito)}")
     log.info("FSV dal pannello: %s %s -> %s da %s (%s)", codice, prima, dopo, ip, esito)
 
 
-def _posta_st(app, dev, comando):
-    """Manda UN comando alla pompa tramite SmartThings (unico punto: accensioni, FSV, regolazioni, boost). ErroreAPI se non va."""
-    corpo = json.dumps({"commands": [comando]}).encode()
-    for tentativo in (1, 2):
-        token = app.token_st.get()
-        code, js = http_json("POST", f"{ST_API}/devices/{dev}/commands",
-                             {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                              "Accept": "application/json"}, corpo)
-        if code == 401 and tentativo == 1 and not app.token_st.usa_pat():
-            app.token_st.invalida()
-            continue
-        break
-    if code in (401, 403):
-        raise ErroreAPI("auth", code, "Il token SmartThings non ha il permesso di COMANDO (serve lo scope x:devices:*): "
-                                      "rigeneralo come spiegato in docs/comandi-e-regolazioni.md.")
-    if code >= 400:
-        raise classifica("SmartThings", code, js)
-    esiti = [str(r.get("status", "")).upper() for r in (js.get("results") or []) if isinstance(r, dict)]
-    if esiti and not any(e in ("ACCEPTED", "COMPLETED") for e in esiti):
-        raise ErroreAPI("richiesta", code, "SmartThings ha rifiutato il comando (" + ", ".join(esiti) + ").")
-
-
 def modifica_fsv(app, codice, valore, ip):
     """Cambia UNA impostazione installatore: -> {'ok': bool, 'errore'?, 'prima'?, 'dopo'?}. Il valore va letto di nuovo
-    dalla pompa: SmartThings puo' metterci un po' ad aggiornarlo, e finche' non lo fa la scheda dice 'in attesa'."""
+    dalla pompa: puo' volerci un po' prima di vederlo, e finche' non lo fa la scheda dice 'in attesa'."""
     codice = str(codice or "").strip()
     n, err = fsv_valore_valido(codice, valore)
     if err:
@@ -10294,18 +10801,16 @@ def modifica_fsv(app, codice, valore, ip):
     if _troppo_presto("fsv", 5):
         return {"ok": False, "errore": "Un attimo: la modifica precedente e' appena partita."}
     try:
-        sv, dev = _dispositivo_st(app)
-        comando = costruisci_comando_fsv(_definizione_fsv(app, sv), codice, n)
-        _posta_st(app, dev, comando)
+        pompa = _pompa(app)
+        comando = pompa.fsv(codice, n)
     except ErroreAPI as e:
         _registra_fsv_rifiutata(app, codice, prima, n, ip, e.messaggio)
         return {"ok": False, "errore": e.messaggio}
     except ErroreConfig as e:
         _registra_fsv_rifiutata(app, codice, prima, n, ip, str(e))
         return {"ok": False, "errore": str(e)}
-    _registra_fsv(app, codice, prima, str(n), ip, f"inviato ({comando['command']})")
-    sv.ult_info = 0
-    _sveglia_tra(sv, 4, 20, 60, 180, 600)
+    _registra_fsv(app, codice, prima, str(n), ip, f"inviato ({comando})")
+    pompa.rileggi(4, 20, 60, 180, 600)
     return {"ok": True, "prima": prima, "dopo": str(n)}
 
 
@@ -10392,17 +10897,16 @@ def modifica_regolazione(app, cosa, valore, ip):
     if _troppo_presto("reg", 3):
         return {"ok": False, "errore": "Un attimo: la modifica precedente e' appena partita."}
     try:
-        sv, dev = _dispositivo_st(app)
-        _reg_manda(app, dev, cosa, v)
+        pompa = _pompa(app)
+        comando = _reg_manda(app, pompa, cosa, v)
     except ErroreAPI as e:
         _registra_reg_rifiutata(app, cosa, prima, v, ip, e.messaggio)
         return {"ok": False, "errore": e.messaggio}
     except ErroreConfig as e:
         _registra_reg_rifiutata(app, cosa, prima, v, ip, str(e))
         return {"ok": False, "errore": str(e)}
-    _registra_reg(app, cosa, prima, v, ip, f"inviato ({d['cmd']})")
-    sv.ult_info = 0
-    _sveglia_tra(sv, 4, 20, 60, 180)
+    _registra_reg(app, cosa, prima, v, ip, f"inviato ({comando})")
+    pompa.rileggi(4, 20, 60, 180)
     return {"ok": True}
 
 
@@ -10439,7 +10943,7 @@ def _boost_scrivi(app, d):
         c.execute("INSERT OR REPLACE INTO stati VALUES(?,?,?)", ("boost.attivo", int(time.time()), json.dumps(d) if d else ""))
 
 
-def _reg_manda(app, dev, cosa, v):
+def _reg_manda(app, pompa, cosa, v):
     """Manda una regolazione (setpoint o modo): la usano la pagina e il boost. In demo scrive il valore nel database finto."""
     d = REGOLAZIONI[cosa]
     if app.demo:
@@ -10451,24 +10955,12 @@ def _reg_manda(app, dev, cosa, v):
             rec.stati[d["serie"]] = str(v)
         app.db.salva(rec, t)
         return
-    _posta_st(app, dev, {"component": d["comp"], "capability": d["cap"], "command": d["cmd"], "arguments": [v]})
+    return pompa.regola(cosa, v)
 
 
-def _dispositivo_st(app):
-    if app.demo:
-        return None, None
-    sv = _servizio(app, "st")
-    dev = app.cfg.leggi()["smartthings"].get("device_id") or (sv._trova_device() if sv else None)
-    if not dev or not sv:
-        raise ErroreAPI("richiesta", 0, "SmartThings: non trovo la pompa di calore.")
-    return sv, dev
-
-
-def _boost_rileggi(app, sv):
-    if sv is None:
-        return
-    sv.ult_info = 0
-    _sveglia_tra(sv, 4, 20, 60)
+def _boost_rileggi(pompa):
+    if pompa:
+        pompa.rileggi(4, 20, 60)
 
 
 def _boost_ripristina(app, motivo, ip="pannello"):
@@ -10478,13 +10970,13 @@ def _boost_ripristina(app, motivo, ip="pannello"):
         if not b:
             return True, None
         try:
-            sv, dev = _dispositivo_st(app)
+            pompa = _pompa(app)
             ora_sp = app.db.ultimi_dict().get("acs.setpoint")
             if b.get("modo_prima"):
-                _reg_manda(app, dev, "acs_modo", b["modo_prima"])
+                _reg_manda(app, pompa, "acs_modo", b["modo_prima"])
                 _registra_reg(app, "acs_modo", "force", b["modo_prima"], ip, f"inviato (fine boost: {motivo})")
             if b.get("sp_prima") is not None:
-                _reg_manda(app, dev, "acs_setpoint", int(b["sp_prima"]))
+                _reg_manda(app, pompa, "acs_setpoint", int(b["sp_prima"]))
                 _registra_reg(app, "acs_setpoint", ora_sp[2] if ora_sp else "", int(b["sp_prima"]), ip,
                               f"inviato (fine boost: {motivo})")
         except (ErroreAPI, ErroreConfig) as e:
@@ -10497,7 +10989,7 @@ def _boost_ripristina(app, motivo, ip="pannello"):
         _boost_scrivi(app, None)
         app.eventi.chiudi("boost_ripristino")
         log.info("boost finito (%s): modo %s, setpoint %s", motivo, b.get("modo_prima"), b.get("sp_prima"))
-        _boost_rileggi(app, sv)
+        _boost_rileggi(pompa)
         return True, None
 
 
@@ -10580,16 +11072,16 @@ def boost_avvia(app, obiettivo, ip):
         return {"ok": False, "errore": "Un attimo: la modifica precedente e' appena partita."}
     prima_sp, prima_modo = int(sp[2]), str(modo[3])
     try:
-        sv, dev = _dispositivo_st(app)
+        pompa = _pompa(app)
         if n != prima_sp:
-            _reg_manda(app, dev, "acs_setpoint", n)       # prima il setpoint...
+            _reg_manda(app, pompa, "acs_setpoint", n)       # prima il setpoint...
             _registra_reg(app, "acs_setpoint", prima_sp, n, ip, "inviato (boost)")
         try:
-            _reg_manda(app, dev, "acs_modo", "force")     # ...poi il modo, come Dwellsee
+            _reg_manda(app, pompa, "acs_modo", "force")     # ...poi il modo, come Dwellsee
         except (ErroreAPI, ErroreConfig):
             if n != prima_sp:                                    # il boost non e' partito: rimette il setpoint
                 try:
-                    _reg_manda(app, dev, "acs_setpoint", prima_sp)
+                    _reg_manda(app, pompa, "acs_setpoint", prima_sp)
                 except (ErroreAPI, ErroreConfig):
                     log.warning("boost: setpoint non rimesso dopo il rifiuto del modo")
             raise
@@ -10604,7 +11096,7 @@ def boost_avvia(app, obiettivo, ip):
     _boost_scrivi(app, {"inizio": t, "scade": t + BOOST_MAX_S, "obiettivo": n, "sp_prima": prima_sp,
                         "modo_prima": prima_modo, "ip": ip})
     log.info("boost avviato da %s: obiettivo %s, prima modo %s setpoint %s", ip, n, prima_modo, prima_sp)
-    _boost_rileggi(app, sv)
+    _boost_rileggi(pompa)
     boost_riprendi(app)
     return {"ok": True}
 
@@ -11044,7 +11536,7 @@ def stato_aggiornamento():
     if not PARTI_CARICATE or "nucleo" not in parti:
         return dict(out, stato="riavvio", parti=[], messaggio="Non riesco a confrontare il file con quello in uso: riavvia il pannello.")
     cambiate = _parti_cambiate(parti)
-    out["parti"] = [{"nome": n, "titolo": NOMI_PARTI.get(n, n), "a_caldo": n in RICARICABILI} for n in cambiate]
+    out["parti"] = [{"nome": n, "titolo": NOMI_PARTI.get(n) or n.replace("fonte_", "fonte "), "a_caldo": n in RICARICABILI} for n in cambiate]
     if any(n not in RICARICABILI for n in cambiate):
         out["stato"] = "riavvio"
     elif cambiate:
@@ -11181,24 +11673,21 @@ def cmd_stato(app):
         print(f"{serie:26} {fmt_val(num, txt):>12}   {datetime.fromtimestamp(ts):%d/%m %H:%M:%S} ({quando})")
     nf = sum(1 for r in righe if r[0].startswith("fsv."))
     print(f"\n(+ {nf} impostazioni FSV della PdC salvate)")
-    ac = info_accesso_st(app)
-    print("Accesso SmartThings:", {"oauth": "OAuth (si rinnova da solo)", "pat": "token personale PAT (24 ore)"}.get(ac["tipo"], ac["tipo"]))
+    ac = info_accesso(app)
+    if ac:
+        print(f"Accesso {app.fonte['nome']}:", ac.get("esteso", ac.get("testo")))
     aperti = [e for e in app.db.eventi_recenti(30) if e[4] is None]
     for _, cod, _liv, testo, _ in aperti:
         print(f"ANOMALIA APERTA [{cod}]: {testo}")
 
 
 def cmd_diagnostica(app):
-    cfg = app.cfg.leggi()
     da = int(time.time()) - 72 * 3600
-    out = {"versione": VERSIONE, "generato": datetime.now().isoformat(timespec="seconds"),
-           "mappa_ciclo": cfg["mappa_ciclo"], "campioni_ciclo": [], "serie": {}, "stati": {}}
+    out = {"versione": VERSIONE, "generato": datetime.now().isoformat(timespec="seconds"), "serie": {}, "stati": {}}
+    for f in FONTI.values():
+        if "diagnostica" in f:
+            out.update(f["diagnostica"](app, da))
     with closing(app.db._c()) as c:
-        for tipo, ts, hx in c.execute("SELECT tipo, ts, hex FROM ciclo WHERE ts>=? ORDER BY ts", (da,)):
-            _, valori, problema = decodifica_ciclo(tipo, hx, cfg["mappa_ciclo"])
-            out["campioni_ciclo"].append({"ts": ts, "ora_utc": datetime.fromtimestamp(ts, timezone.utc)
-                                          .strftime("%H:%M:%S"), "tipo": tipo, "hex": hx,
-                                          "decodificato": valori, "problema": problema})
         for serie, ts, v in c.execute("SELECT serie, ts, valore FROM misure WHERE ts>=? AND serie NOT LIKE 'ciclo.%' "
                                       "ORDER BY serie, ts", (da,)):
             out["serie"].setdefault(serie, []).append([ts, v])
@@ -11209,7 +11698,7 @@ def cmd_diagnostica(app):
     p = app.base / "diagnostica" / "diagnostica.json"
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
-    print(f"Creato diagnostica/{p.name}: {len(out['campioni_ciclo'])} campioni ciclo, {len(out['serie'])} serie. "
+    print(f"Creato diagnostica/{p.name}: {len(out.get('campioni_ciclo', []))} campioni ciclo, {len(out['serie'])} serie. "
           f"Non contiene password ne' token.")
 
 
@@ -11281,7 +11770,7 @@ def main(argv=None, base=AQUI):
     if not cfg.esiste():
         cfg.crea_modello()
         print(f"Ho creato config.json (vuoto) in:\n  {base}\n"
-              "Aprilo con un editor di testo, compila almeno la sezione smartthings (e netatmo), poi rilancia.")
+              f"Aprilo con un editor di testo, compila almeno la sezione {fonte_predefinita()} (e netatmo), poi rilancia.")
         if not a.demo:
             return 0
     imposta_log(base)
@@ -11308,7 +11797,11 @@ def main(argv=None, base=AQUI):
         cmd_diagnostica(app)
         return 0
     if a.comando == "ridecodifica":
-        righe, valori = app.db.ridecodifica(app.cfg.leggi()["mappa_ciclo"])
+        righe = valori = 0
+        for f in FONTI.values():
+            if "ridecodifica" in f:
+                r, v = f["ridecodifica"](app)
+                righe, valori = righe + r, valori + v
         print(f"Rifatta la decodifica di {righe} campioni ({valori} valori).")
         return 0
     if a.comando == "imposta-password":
@@ -11333,9 +11826,10 @@ def main(argv=None, base=AQUI):
     if not a.demo and not app.blocca_istanza():
         print("Un'altra copia del pannello e' gia' attiva (o la porta_lock e' occupata). Chiudila prima.")
         return 1
-    log.info("Pannello %s avviato", VERSIONE)
-    if not a.demo:
-        log.info("SmartThings: accesso con %s", "OAuth" if not app.token_st.usa_pat() else "token personale (PAT, 24 ore)")
+    log.info("Pannello %s avviato, fonte dei dati: %s", VERSIONE, app.fonte["nome"])
+    ac = None if a.demo else info_accesso(app)
+    if ac:
+        log.info("%s: accesso con %s", app.fonte["nome"], ac["registro"])
     srv = None
     try:
         if a.una_volta:

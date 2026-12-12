@@ -65,7 +65,7 @@ def stato_aggiornamento():
     if not PARTI_CARICATE or "nucleo" not in parti:
         return dict(out, stato="riavvio", parti=[], messaggio="Non riesco a confrontare il file con quello in uso: riavvia il pannello.")
     cambiate = _parti_cambiate(parti)
-    out["parti"] = [{"nome": n, "titolo": NOMI_PARTI.get(n, n), "a_caldo": n in RICARICABILI} for n in cambiate]
+    out["parti"] = [{"nome": n, "titolo": NOMI_PARTI.get(n) or n.replace("fonte_", "fonte "), "a_caldo": n in RICARICABILI} for n in cambiate]
     if any(n not in RICARICABILI for n in cambiate):
         out["stato"] = "riavvio"
     elif cambiate:

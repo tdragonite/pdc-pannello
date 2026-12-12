@@ -1,13 +1,9 @@
 # ==========================================================================
 # PEZZO 9 (v0.10): COMANDI (accendi / spegni riscaldamento, acqua calda, Smarther)
 # ==========================================================================
-# Servono permessi di SCRITTURA sui token: SmartThings x:devices:* e Netatmo write_smarther.
+# Servono i permessi di SCRITTURA: quelli della fonte per la pompa, write_smarther di Netatmo per lo Smarther.
 # Senza, il comando viene rifiutato e il pannello lo dice in italiano; la lettura continua a funzionare.
 
-COMANDI_ST = {  # cosa -> (componente SmartThings, nome da mostrare)
-    "riscaldamento": ("INDOOR", "Riscaldamento casa"),
-    "acqua": ("main", "Acqua calda sanitaria"),
-}
 NOME_COMANDO = {"riscaldamento": "Riscaldamento casa", "acqua": "Acqua calda sanitaria", "smarther": "Termostato Smarther"}
 _lock_comandi = threading.Lock()
 _ultime_azioni = {}
@@ -27,7 +23,7 @@ def _servizio(app, sigla):
 
 
 def _sveglia_tra(sv, *ritardi):
-    """Fa rileggere il servizio dopo ciascun ritardo (secondi): SmartThings a volte e' lento ad aggiornare."""
+    """Fa rileggere il servizio dopo ciascun ritardo (secondi): il servizio a volte e' lento ad aggiornare."""
     for ritardo in ritardi:
         t = threading.Timer(ritardo, sv.sveglia.set)
         t.daemon = True
@@ -41,17 +37,6 @@ def _rileggi_dopo(app, sigla):
         return
     sv.ult_info = 0  # Netatmo: rilegge anche la modalita' della casa (homesdata)
     _sveglia_tra(sv, 4, 20)
-
-
-def _comando_st(app, cosa, acceso):
-    comp = COMANDI_ST[cosa][0]
-    cfg = app.cfg.leggi()["smartthings"]
-    sv = _servizio(app, "st")
-    dev = cfg.get("device_id") or (sv._trova_device() if sv else None)
-    if not dev:
-        raise ErroreAPI("richiesta", 0, "SmartThings: non trovo la pompa di calore.")
-    _posta_st(app, dev, {"component": comp, "capability": "switch", "command": "on" if acceso else "off"})
-    _rileggi_dopo(app, "st")
 
 
 def _nt_chiama(app, percorso, dati, come_json=False):
@@ -175,6 +160,16 @@ def _registra_comando(app, cosa, acceso, ip, esito):
              "acceso" if acceso else "spento", ip, esito)
 
 
+def _pompa(app):
+    """La scrittura sulla pompa della fonte in uso (None in demo). ErroreAPI se la fonte non sa comandare."""
+    if app.demo:
+        return None
+    apri = app.fonte.get("comandi")
+    if not apri:
+        raise ErroreAPI("richiesta", 0, "Con la fonte dei dati attuale la pompa non si può comandare.")
+    return apri(app)
+
+
 def esegui_comando(app, cosa, acceso, ip):
     """Un comando alla pompa o allo Smarther, con le stesse regole per tutti (pagina, plugin): -> {'ok': bool, 'errore'?}.
     'ip' dice da dove e' partito e finisce nel registro dei comandi."""
@@ -189,7 +184,7 @@ def esegui_comando(app, cosa, acceso, ip):
         if cosa == "smarther":
             metodo = _comando_nt(app, acceso)
         else:
-            _comando_st(app, cosa, acceso)
+            _pompa(app).accendi(cosa, acceso)
     except ErroreAPI as e:
         _registra_comando(app, cosa, acceso, ip, "non riuscito: " + e.messaggio)
         return {"ok": False, "errore": e.messaggio}
@@ -224,117 +219,14 @@ def elenco_comandi(app, massimo=100):
 # --------------------------------------------------------------------------
 # Modifica delle impostazioni installatore (FSV) dalla scheda Installatore
 # --------------------------------------------------------------------------
-# SmartThings espone gli FSV con la funzione samsungce.ehsFsvSettings. Il nome del comando e i suoi argomenti non sono
-# scritti da nessuna parte nel pannello: si chiede la definizione a SmartThings (una volta al giorno) e si costruisce
-# il comando da li'. Se la definizione non e' chiara, NON si scrive niente e si mostra cosa e' stato trovato.
-FSV_CAPABILITY = "samsungce.ehsFsvSettings"
-
-
-def _definizione_fsv(app, sv):
-    """La definizione della funzione FSV secondo SmartThings: dict. Si tiene in cache 24 ore."""
-    grezzo = app.db.meta_get("fsv_definizione")
-    ts = float(app.db.meta_get("fsv_definizione_ts", 0) or 0)
-    if grezzo and time.time() - ts < 86400:
-        try:
-            return json.loads(grezzo)
-        except ValueError:
-            pass
-    d = sv._get(f"/capabilities/{FSV_CAPABILITY}/1")
-    app.db.meta_set("fsv_definizione", json.dumps(d, ensure_ascii=False))
-    app.db.meta_set("fsv_definizione_ts", int(time.time()))
-    return d
-
-
-def _tipo(schema):
-    return (schema or {}).get("type") if isinstance(schema, dict) else None
-
-
-def _numero_per(schema, n):
-    return int(n) if _tipo(schema) == "integer" else n
-
-
-def costruisci_comando_fsv(defn, codice, valore):
-    """-> {'component','capability','command','arguments'}. Alza ErroreAPI (con la definizione) se non si capisce."""
-    cmds = defn.get("commands") if isinstance(defn, dict) else None
-    riassunto = json.dumps(cmds, ensure_ascii=False)[:700] if cmds else "nessun comando"
-
-    def non_capisco(perche):
-        return ErroreAPI("richiesta", 0, f"{perche} Non scrivo niente. Definizione trovata: {riassunto}")
-
-    if not isinstance(cmds, dict) or not cmds:
-        raise non_capisco("SmartThings non indica nessun comando per le impostazioni installatore.")
-    scelto = next((n for n in ("setFsvSettings", "setFsvSetting", "setFsvValue", "setValue") if n in cmds), None)
-    if not scelto:
-        c = [n for n in cmds if "fsv" in n.lower()] or [n for n in cmds if n.lower().startswith("set")]
-        if len(c) == 1:
-            scelto = c[0]
-    if not scelto:
-        raise non_capisco("Non so quale comando serve (ce ne sono diversi).")
-    args = cmds[scelto].get("arguments") or []
-    if len(args) == 1:
-        schema = args[0].get("schema") or {}
-        t = _tipo(schema)
-        elemento = schema.get("items") if t == "array" else schema if t == "object" else None
-        props = (elemento or {}).get("properties") if isinstance(elemento, dict) else None
-        if not isinstance(props, dict) or not props:
-            raise non_capisco("Il formato dell'argomento non e' quello che mi aspetto.")
-        oggetto = {}
-        for nome, sch in props.items():
-            low = nome.lower()
-            if low == "id" or low.endswith("id"):
-                oggetto[nome] = int(codice) if _tipo(sch) == "integer" else str(codice)
-            elif "value" in low and "min" not in low and "max" not in low:
-                oggetto[nome] = _numero_per(sch, valore)
-            elif nome in (elemento.get("required") or []):
-                raise non_capisco(f"Il comando richiede anche '{nome}', che non so cosa sia.")
-        if len(oggetto) < 2:
-            raise non_capisco("Non trovo dove mettere codice e valore.")
-        argomenti = [[oggetto] if t == "array" else oggetto]
-    elif len(args) == 2:
-        argomenti = []
-        for a in args:
-            low = str(a.get("name", "")).lower()
-            if low == "id" or low.endswith("id"):
-                argomenti.append(int(codice) if _tipo(a.get("schema")) == "integer" else str(codice))
-            elif "value" in low:
-                argomenti.append(_numero_per(a.get("schema"), valore))
-            else:
-                raise non_capisco(f"Argomento '{a.get('name')}' sconosciuto.")
-    else:
-        raise non_capisco("Il numero di argomenti non e' quello che mi aspetto.")
-    return {"component": "main", "capability": FSV_CAPABILITY, "command": scelto, "arguments": argomenti}
-
-
 def _registra_fsv(app, codice, prima, dopo, ip, esito):
     _scrivi_stato(app, f"fsvmod.{codice}", f"{prima}|{dopo}|{ip}|{_esito_txt(esito)}")
     log.info("FSV dal pannello: %s %s -> %s da %s (%s)", codice, prima, dopo, ip, esito)
 
 
-def _posta_st(app, dev, comando):
-    """Manda UN comando alla pompa tramite SmartThings (unico punto: accensioni, FSV, regolazioni, boost). ErroreAPI se non va."""
-    corpo = json.dumps({"commands": [comando]}).encode()
-    for tentativo in (1, 2):
-        token = app.token_st.get()
-        code, js = http_json("POST", f"{ST_API}/devices/{dev}/commands",
-                             {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                              "Accept": "application/json"}, corpo)
-        if code == 401 and tentativo == 1 and not app.token_st.usa_pat():
-            app.token_st.invalida()
-            continue
-        break
-    if code in (401, 403):
-        raise ErroreAPI("auth", code, "Il token SmartThings non ha il permesso di COMANDO (serve lo scope x:devices:*): "
-                                      "rigeneralo come spiegato in docs/comandi-e-regolazioni.md.")
-    if code >= 400:
-        raise classifica("SmartThings", code, js)
-    esiti = [str(r.get("status", "")).upper() for r in (js.get("results") or []) if isinstance(r, dict)]
-    if esiti and not any(e in ("ACCEPTED", "COMPLETED") for e in esiti):
-        raise ErroreAPI("richiesta", code, "SmartThings ha rifiutato il comando (" + ", ".join(esiti) + ").")
-
-
 def modifica_fsv(app, codice, valore, ip):
     """Cambia UNA impostazione installatore: -> {'ok': bool, 'errore'?, 'prima'?, 'dopo'?}. Il valore va letto di nuovo
-    dalla pompa: SmartThings puo' metterci un po' ad aggiornarlo, e finche' non lo fa la scheda dice 'in attesa'."""
+    dalla pompa: puo' volerci un po' prima di vederlo, e finche' non lo fa la scheda dice 'in attesa'."""
     codice = str(codice or "").strip()
     n, err = fsv_valore_valido(codice, valore)
     if err:
@@ -357,18 +249,16 @@ def modifica_fsv(app, codice, valore, ip):
     if _troppo_presto("fsv", 5):
         return {"ok": False, "errore": "Un attimo: la modifica precedente e' appena partita."}
     try:
-        sv, dev = _dispositivo_st(app)
-        comando = costruisci_comando_fsv(_definizione_fsv(app, sv), codice, n)
-        _posta_st(app, dev, comando)
+        pompa = _pompa(app)
+        comando = pompa.fsv(codice, n)
     except ErroreAPI as e:
         _registra_fsv_rifiutata(app, codice, prima, n, ip, e.messaggio)
         return {"ok": False, "errore": e.messaggio}
     except ErroreConfig as e:
         _registra_fsv_rifiutata(app, codice, prima, n, ip, str(e))
         return {"ok": False, "errore": str(e)}
-    _registra_fsv(app, codice, prima, str(n), ip, f"inviato ({comando['command']})")
-    sv.ult_info = 0
-    _sveglia_tra(sv, 4, 20, 60, 180, 600)
+    _registra_fsv(app, codice, prima, str(n), ip, f"inviato ({comando})")
+    pompa.rileggi(4, 20, 60, 180, 600)
     return {"ok": True, "prima": prima, "dopo": str(n)}
 
 
@@ -455,17 +345,16 @@ def modifica_regolazione(app, cosa, valore, ip):
     if _troppo_presto("reg", 3):
         return {"ok": False, "errore": "Un attimo: la modifica precedente e' appena partita."}
     try:
-        sv, dev = _dispositivo_st(app)
-        _reg_manda(app, dev, cosa, v)
+        pompa = _pompa(app)
+        comando = _reg_manda(app, pompa, cosa, v)
     except ErroreAPI as e:
         _registra_reg_rifiutata(app, cosa, prima, v, ip, e.messaggio)
         return {"ok": False, "errore": e.messaggio}
     except ErroreConfig as e:
         _registra_reg_rifiutata(app, cosa, prima, v, ip, str(e))
         return {"ok": False, "errore": str(e)}
-    _registra_reg(app, cosa, prima, v, ip, f"inviato ({d['cmd']})")
-    sv.ult_info = 0
-    _sveglia_tra(sv, 4, 20, 60, 180)
+    _registra_reg(app, cosa, prima, v, ip, f"inviato ({comando})")
+    pompa.rileggi(4, 20, 60, 180)
     return {"ok": True}
 
 
@@ -502,7 +391,7 @@ def _boost_scrivi(app, d):
         c.execute("INSERT OR REPLACE INTO stati VALUES(?,?,?)", ("boost.attivo", int(time.time()), json.dumps(d) if d else ""))
 
 
-def _reg_manda(app, dev, cosa, v):
+def _reg_manda(app, pompa, cosa, v):
     """Manda una regolazione (setpoint o modo): la usano la pagina e il boost. In demo scrive il valore nel database finto."""
     d = REGOLAZIONI[cosa]
     if app.demo:
@@ -514,24 +403,12 @@ def _reg_manda(app, dev, cosa, v):
             rec.stati[d["serie"]] = str(v)
         app.db.salva(rec, t)
         return
-    _posta_st(app, dev, {"component": d["comp"], "capability": d["cap"], "command": d["cmd"], "arguments": [v]})
+    return pompa.regola(cosa, v)
 
 
-def _dispositivo_st(app):
-    if app.demo:
-        return None, None
-    sv = _servizio(app, "st")
-    dev = app.cfg.leggi()["smartthings"].get("device_id") or (sv._trova_device() if sv else None)
-    if not dev or not sv:
-        raise ErroreAPI("richiesta", 0, "SmartThings: non trovo la pompa di calore.")
-    return sv, dev
-
-
-def _boost_rileggi(app, sv):
-    if sv is None:
-        return
-    sv.ult_info = 0
-    _sveglia_tra(sv, 4, 20, 60)
+def _boost_rileggi(pompa):
+    if pompa:
+        pompa.rileggi(4, 20, 60)
 
 
 def _boost_ripristina(app, motivo, ip="pannello"):
@@ -541,13 +418,13 @@ def _boost_ripristina(app, motivo, ip="pannello"):
         if not b:
             return True, None
         try:
-            sv, dev = _dispositivo_st(app)
+            pompa = _pompa(app)
             ora_sp = app.db.ultimi_dict().get("acs.setpoint")
             if b.get("modo_prima"):
-                _reg_manda(app, dev, "acs_modo", b["modo_prima"])
+                _reg_manda(app, pompa, "acs_modo", b["modo_prima"])
                 _registra_reg(app, "acs_modo", "force", b["modo_prima"], ip, f"inviato (fine boost: {motivo})")
             if b.get("sp_prima") is not None:
-                _reg_manda(app, dev, "acs_setpoint", int(b["sp_prima"]))
+                _reg_manda(app, pompa, "acs_setpoint", int(b["sp_prima"]))
                 _registra_reg(app, "acs_setpoint", ora_sp[2] if ora_sp else "", int(b["sp_prima"]), ip,
                               f"inviato (fine boost: {motivo})")
         except (ErroreAPI, ErroreConfig) as e:
@@ -560,7 +437,7 @@ def _boost_ripristina(app, motivo, ip="pannello"):
         _boost_scrivi(app, None)
         app.eventi.chiudi("boost_ripristino")
         log.info("boost finito (%s): modo %s, setpoint %s", motivo, b.get("modo_prima"), b.get("sp_prima"))
-        _boost_rileggi(app, sv)
+        _boost_rileggi(pompa)
         return True, None
 
 
@@ -643,16 +520,16 @@ def boost_avvia(app, obiettivo, ip):
         return {"ok": False, "errore": "Un attimo: la modifica precedente e' appena partita."}
     prima_sp, prima_modo = int(sp[2]), str(modo[3])
     try:
-        sv, dev = _dispositivo_st(app)
+        pompa = _pompa(app)
         if n != prima_sp:
-            _reg_manda(app, dev, "acs_setpoint", n)       # prima il setpoint...
+            _reg_manda(app, pompa, "acs_setpoint", n)       # prima il setpoint...
             _registra_reg(app, "acs_setpoint", prima_sp, n, ip, "inviato (boost)")
         try:
-            _reg_manda(app, dev, "acs_modo", "force")     # ...poi il modo, come Dwellsee
+            _reg_manda(app, pompa, "acs_modo", "force")     # ...poi il modo, come Dwellsee
         except (ErroreAPI, ErroreConfig):
             if n != prima_sp:                                    # il boost non e' partito: rimette il setpoint
                 try:
-                    _reg_manda(app, dev, "acs_setpoint", prima_sp)
+                    _reg_manda(app, pompa, "acs_setpoint", prima_sp)
                 except (ErroreAPI, ErroreConfig):
                     log.warning("boost: setpoint non rimesso dopo il rifiuto del modo")
             raise
@@ -667,7 +544,7 @@ def boost_avvia(app, obiettivo, ip):
     _boost_scrivi(app, {"inizio": t, "scade": t + BOOST_MAX_S, "obiettivo": n, "sp_prima": prima_sp,
                         "modo_prima": prima_modo, "ip": ip})
     log.info("boost avviato da %s: obiettivo %s, prima modo %s setpoint %s", ip, n, prima_modo, prima_sp)
-    _boost_rileggi(app, sv)
+    _boost_rileggi(pompa)
     boost_riprendi(app)
     return {"ok": True}
 

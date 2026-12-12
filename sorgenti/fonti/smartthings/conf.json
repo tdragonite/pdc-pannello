@@ -1,0 +1,666 @@
+{
+  "nome": "SmartThings",
+  "predefinita": true,
+  "ritardata": true,
+  "sigla": "st",
+  "attese": ["acs.temperatura", "risc.acqua", "pot.watt", "en.totale_wh", "ciclo.freq_compressore", "ciclo.mandata", "ciclo.ritorno", "ciclo.portata", "ciclo.esterna"],
+  "tempi": {"passo": 300, "campione": 120, "buco": 900, "intervallo_config": ["generale", "intervallo_pdc_secondi"]},
+  "config": {
+    "generale": {"intervallo_pdc_secondi": 60},
+    "smartthings": {
+      "device_id": "",
+      "pat": "",
+      "oauth": {
+        "client_id": "",
+        "client_secret": "",
+        "access_token": "",
+        "refresh_token": "",
+        "expires_at": 0
+      },
+      "refresh": {
+        "_nota": "Facoltativo. SmartThings consegna i dati del compressore con 4-5 minuti di ritardo. Con 'attivo' il pannello, SOLO mentre la pompa lavora, le chiede di aggiornarsi (comando 'refresh') ogni 'ogni_secondi' secondi. Non cambia nessuna impostazione della pompa; serve il permesso di comando del token (x:devices:*).",
+        "attivo": false,
+        "ogni_secondi": 60
+      }
+    },
+    "mappa_ciclo": {
+      "_nota": "valore = (byte + offset) * scala. Fonte: guida di decodifica Dwellsee. Per disattivare un campo metti \"attivo\": false. Dopo ogni modifica: python pdc_pannello.py ridecodifica",
+      "outdoor_28": {
+        "freq_compressore": {
+          "byte": 0,
+          "tipo": "u16",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 200,
+          "nulli": [
+            65535
+          ],
+          "unita": "Hz",
+          "attivo": true
+        },
+        "freq_target": {
+          "byte": 2,
+          "tipo": "u16",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 200,
+          "nulli": [
+            65535
+          ],
+          "unita": "Hz",
+          "attivo": true
+        },
+        "scarico": {
+          "byte": 4,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 150,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "evaporazione": {
+          "byte": 6,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "esterna": {
+          "byte": 8,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -40,
+          "max": 60,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "aspirazione": {
+          "byte": 7,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        }
+      },
+      "outdoor_18": {
+        "freq_compressore": {
+          "byte": 0,
+          "tipo": "u16",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 200,
+          "nulli": [
+            65535
+          ],
+          "unita": "Hz",
+          "attivo": true
+        },
+        "freq_target": {
+          "byte": 2,
+          "tipo": "u16",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 200,
+          "nulli": [
+            65535
+          ],
+          "unita": "Hz",
+          "attivo": true
+        },
+        "scarico": {
+          "byte": 5,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 150,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "evaporazione": {
+          "byte": 6,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "esterna": {
+          "byte": 8,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -40,
+          "max": 60,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        }
+      },
+      "indoor_31": {
+        "ritorno": {
+          "byte": 2,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "mandata": {
+          "byte": 3,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "portata": {
+          "byte": 6,
+          "tipo": "u16",
+          "offset": 0,
+          "scala": 0.1,
+          "min": 0,
+          "max": 60,
+          "nulli": [
+            65535
+          ],
+          "unita": "L/min",
+          "attivo": true
+        },
+        "vel_pompa": {
+          "byte": 8,
+          "tipo": "u8",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 100,
+          "nulli": [
+            255
+          ],
+          "unita": "%",
+          "attivo": true
+        },
+        "acs_ciclo": {
+          "byte": 27,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        }
+      },
+      "indoor_36": {
+        "ritorno": {
+          "byte": 2,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "mandata": {
+          "byte": 3,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "portata": {
+          "byte": 6,
+          "tipo": "u16",
+          "offset": 0,
+          "scala": 0.1,
+          "min": 0,
+          "max": 60,
+          "nulli": [
+            65535
+          ],
+          "unita": "L/min",
+          "attivo": true
+        },
+        "vel_pompa": {
+          "byte": 8,
+          "tipo": "u8",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 100,
+          "nulli": [
+            255
+          ],
+          "unita": "%",
+          "attivo": true
+        }
+      },
+      "indoor_24": {
+        "evap_ingresso": {
+          "byte": 0,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "evap_uscita": {
+          "byte": 1,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "ritorno": {
+          "byte": 2,
+          "tipo": "u8",
+          "offset": -55,
+          "scala": 1,
+          "min": -20,
+          "max": 100,
+          "nulli": [
+            5,
+            255
+          ],
+          "unita": "°C",
+          "attivo": true
+        },
+        "portata": {
+          "byte": 7,
+          "tipo": "u8",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 60,
+          "nulli": [
+            255
+          ],
+          "unita": "L/min",
+          "attivo": true
+        },
+        "vel_pompa": {
+          "byte": 8,
+          "tipo": "u8",
+          "offset": 0,
+          "scala": 1,
+          "min": 0,
+          "max": 100,
+          "nulli": [
+            255
+          ],
+          "unita": "%",
+          "attivo": true
+        }
+      }
+    }
+  },
+  "numeri": {
+    "acs.temperatura": [
+      "main",
+      "temperatureMeasurement",
+      "temperature"
+    ],
+    "acs.setpoint": [
+      "main",
+      "thermostatCoolingSetpoint",
+      "coolingSetpoint"
+    ],
+    "risc.acqua": [
+      "INDOOR",
+      "temperatureMeasurement",
+      "temperature"
+    ],
+    "risc.setpoint": [
+      "INDOOR",
+      "thermostatCoolingSetpoint",
+      "coolingSetpoint"
+    ]
+  },
+  "lente": [
+    "acs.setpoint",
+    "risc.setpoint"
+  ],
+  "consumi": {
+    "percorso": ["main", "powerConsumptionReport", "powerConsumption"],
+    "inizio": "start", "fine": "end", "kw": "power", "totale_wh": "energy", "delta_wh": "deltaEnergy"
+  },
+  "stati": {
+    "pdc.acceso": [
+      "main",
+      "switch",
+      "switch"
+    ],
+    "risc.acceso": [
+      "INDOOR",
+      "switch",
+      "switch"
+    ],
+    "pdc.modo": [
+      "main",
+      "airConditionerMode",
+      "airConditionerMode"
+    ],
+    "risc.modo": [
+      "INDOOR",
+      "airConditionerMode",
+      "airConditionerMode"
+    ],
+    "pdc.valvola": [
+      "main",
+      "samsungce.ehsDiverterValve",
+      "position"
+    ],
+    "pdc.sbrinamento": [
+      "INDOOR",
+      "samsungce.ehsDefrostMode",
+      "status"
+    ],
+    "pdc.resistenza": [
+      "main",
+      "samsungce.ehsBoosterHeater",
+      "status"
+    ],
+    "pdc.riferimento_temp": [
+      "INDOOR",
+      "samsungce.ehsTemperatureReference",
+      "temperatureReference"
+    ],
+    "info.pdc.firmware": [
+      "main",
+      "ocf",
+      "mnfv"
+    ],
+    "info.pdc.modello": [
+      "main",
+      "ocf",
+      "mnmo"
+    ],
+    "info.pdc.nome": [
+      "main",
+      "ocf",
+      "n"
+    ],
+    "info.pdc.id_ocf": [
+      "main",
+      "ocf",
+      "di"
+    ],
+    "info.pdc.vid": [
+      "main",
+      "ocf",
+      "vid"
+    ],
+    "info.pdc.binary": [
+      "main",
+      "samsungce.deviceIdentification",
+      "binaryId"
+    ],
+    "info.pdc.descrizione": [
+      "main",
+      "samsungce.deviceIdentification",
+      "description"
+    ],
+    "info.pdc.anno": [
+      "main",
+      "samsungce.deviceIdentification",
+      "releaseYear"
+    ],
+    "info.pdc.seriale": [
+      "main",
+      "samsungce.deviceIdentification",
+      "serialNumber"
+    ],
+    "info.pdc.driver": [
+      "main",
+      "samsungce.driverVersion",
+      "versionNumber"
+    ],
+    "info.pdc.aggiornamento": [
+      "main",
+      "samsungce.softwareUpdate",
+      "newVersionAvailable"
+    ]
+  },
+  "stati_uniti": {
+    "info.pdc.piattaforma": [
+      [
+        "main",
+        "ocf",
+        "mnos"
+      ],
+      [
+        "main",
+        "ocf",
+        "mnpv"
+      ]
+    ]
+  },
+  "versioni": [
+    "main",
+    "samsungce.softwareVersion",
+    "versions"
+  ],
+  "fsv": [
+    "main",
+    "samsungce.ehsFsvSettings",
+    "fsvSettings"
+  ],
+  "ciclo": {
+    "percorso": [
+      "main",
+      "samsungce.ehsCycleData"
+    ],
+    "tipi": [
+      "outdoor",
+      "indoor"
+    ]
+  },
+  "interruttori": {
+    "riscaldamento": "INDOOR",
+    "acqua": "main"
+  },
+  "fsv_capability": "samsungce.ehsFsvSettings",
+  "regolazioni": {
+    "acs_setpoint": [
+      "main",
+      "thermostatCoolingSetpoint",
+      "setCoolingSetpoint"
+    ],
+    "acs_modo": [
+      "main",
+      "airConditionerMode",
+      "setAirConditionerMode"
+    ],
+    "pompa_modo": [
+      "INDOOR",
+      "airConditionerMode",
+      "setAirConditionerMode"
+    ]
+  },
+  "avvisi": {
+    "st_conn_rete": "Collegamento a SmartThings (internet)",
+    "st_conn_auth": "Accesso a SmartThings (token)",
+    "st_conn_pagamento": "Servizio SmartThings (piano a pagamento?)",
+    "st_conn_limite": "Limite di richieste SmartThings",
+    "st_conn_server": "Server SmartThings",
+    "st_conn_richiesta": "Richiesta a SmartThings",
+    "st_config": "Configurazione SmartThings",
+    "st_script": "Script (lettura SmartThings)",
+    "st_pat": "Token personale SmartThings",
+    "st_pdc_offline": "Pompa di calore offline",
+    "st_ciclo_formato": "Formato dei dati ciclo"
+  },
+  "avvisi_brevi": {
+    "st_pdc_offline": "Pompa di calore offline",
+    "st_pat": "Token SmartThings in scadenza",
+    "st_ciclo_formato": "Dati del ciclo in un formato nuovo"
+  },
+  "spiegano_silenzio": [
+    "st_pdc_offline",
+    "st_config"
+  ],
+  "testi_accesso": {
+    "oauth": {
+      "testo": "OAuth",
+      "cls": "si",
+      "stato": "si rinnova da solo",
+      "nota": "token valido fino alle",
+      "esteso": "OAuth (si rinnova da solo)",
+      "registro": "OAuth"
+    },
+    "pat": {
+      "testo": "Token personale",
+      "cls": "no",
+      "stato": "dura 24 ore",
+      "attivo": "attivo da {ore} h su 24",
+      "esteso": "token personale PAT (24 ore)",
+      "registro": "token personale (PAT, 24 ore)"
+    }
+  },
+  "impostazioni": [
+    {
+      "id": "collegamenti",
+      "titolo": "SmartThings (pompa di calore)",
+      "nota": "I token che si rinnovano da soli (OAuth) non si modificano qui.",
+      "campi": [
+        {
+          "chiave": "smartthings.device_id",
+          "tipo": "testo",
+          "et": "ID della pompa di calore",
+          "aiuto": ""
+        },
+        {
+          "chiave": "smartthings.pat",
+          "tipo": "segreto",
+          "et": "Token personale (PAT, dura 24 ore)",
+          "aiuto": "Usato solo se l'OAuth non è configurato."
+        },
+        {
+          "chiave": "generale.intervallo_pdc_secondi",
+          "tipo": "int",
+          "et": "Leggi la pompa ogni (secondi)",
+          "aiuto": "Minimo 20.",
+          "min": 20,
+          "max": 3600
+        }
+      ],
+      "tab": "collegamenti"
+    },
+    {
+      "id": "refresh",
+      "titolo": "Dati più freschi (refresh)",
+      "nota": "SmartThings consegna i dati del compressore con 4-5 minuti di ritardo. Con questa opzione, solo mentre la pompa lavora, il pannello le manda il comando «refresh» (non cambia nessuna impostazione) e a volte i dati arrivano molto prima. Serve il permesso di comando del token (x:devices:*). È una prova: migliora, non elimina il ritardo.",
+      "campi": [
+        {
+          "chiave": "smartthings.refresh.attivo",
+          "tipo": "bool",
+          "et": "Chiedi alla pompa di aggiornare i dati mentre lavora",
+          "aiuto": ""
+        },
+        {
+          "chiave": "smartthings.refresh.ogni_secondi",
+          "tipo": "int",
+          "et": "Manda il refresh ogni (secondi)",
+          "aiuto": "Minimo 30, consigliato 60.",
+          "min": 30,
+          "max": 600
+        }
+      ],
+      "tab": "collegamenti"
+    }
+  ],
+  "dispositivi": {
+    "sotto": "Samsung EHS · via SmartThings",
+    "seriale_mancante": "SmartThings non lo comunica.",
+    "info.pdc.driver": "Driver SmartThings",
+    "id": "ID SmartThings",
+    "id_config": [
+      "smartthings",
+      "device_id"
+    ],
+    "registrata": "Registrata su SmartThings"
+  }
+}

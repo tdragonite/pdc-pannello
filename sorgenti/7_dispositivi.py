@@ -114,6 +114,10 @@ def _scheda_pdc(app, ult, cfg, ora, tol):
     except ValueError:
         pass
     agg = t("info.pdc.aggiornamento")
+    e = app.fonte.get("dispositivi", {})     # etichette e righe che esistono solo per la fonte in uso
+    id_dev = cfg
+    for k in e.get("id_config", []):
+        id_dev = id_dev.get(k) or {}
     gruppi = [
         {"titolo": "Identità", "righe": [
             _riga("Nome", t("info.pdc.nome")),
@@ -122,28 +126,28 @@ def _scheda_pdc(app, ult, cfg, ora, tol):
             _riga("Tipo", t("info.pdc.descrizione")),
             _riga("Anno di rilascio", anno),
             _riga("Numero di serie", t("info.pdc.seriale"), "c",
-                  nota="" if t("info.pdc.seriale") else "SmartThings non lo comunica."),
+                  nota="" if t("info.pdc.seriale") else e.get("seriale_mancante", "")),
             _riga("Codice modello completo", t("info.pdc.modello"), "c"),
         ]},
         {"titolo": "Versioni", "righe": [
             _riga("Firmware modulo Wi-Fi", t("info.pdc.firmware")),
             *_versioni_pdc(t("info.pdc.versioni")),
             _riga("Piattaforma", t("info.pdc.piattaforma")),
-            _riga("Driver SmartThings", t("info.pdc.driver")),
+            *([_riga(e["info.pdc.driver"], t("info.pdc.driver"))] if "info.pdc.driver" in e else []),
             _riga("Aggiornamento disponibile",
                   "Sì" if agg == "true" else "No" if agg == "false" else None, "b",
                   "warn" if agg == "true" else "no"),
         ]},
         {"titolo": "Identificativi", "righe": [
-            _riga("ID SmartThings", cfg["smartthings"].get("device_id") or None, "c"),
+            *([_riga(e["id"], id_dev or None, "c")] if "id" in e else []),
             _riga("ID OCF", t("info.pdc.id_ocf"), "c"),
             _riga("ID profilo", t("info.pdc.vid"), "c"),
-            _riga("Registrata su SmartThings", int(t("info.pdc.registrata")) if (t("info.pdc.registrata") or "").isdigit() else None, "d"),
+            *([_riga(e["registrata"], int(t("info.pdc.registrata")) if (t("info.pdc.registrata") or "").isdigit() else None, "d")] if "registrata" in e else []),
         ]},
         {"titolo": "Rete", "righe": _riga_rete(cfg["dispositivi"].get("ip_pdc", ""), _mac_normale(cfg["dispositivi"].get("mac_pdc", "")))},
     ]
     r = ult.get("acs.temperatura")
-    return {"id": "pdc", "titolo": "Pompa di calore", "sotto": "Samsung EHS · via SmartThings",
+    return {"id": "pdc", "titolo": "Pompa di calore", "sotto": e.get("sotto", f"Samsung EHS · via {app.fonte['nome']}"),
             "loghi": ["samsung"], "marca": "Samsung",
             "stato": {"testo": testo, "cls": cls}, "ultimo_dato": r[1] if r else None, "gruppi": gruppi}
 
@@ -266,7 +270,8 @@ def _testo_programma(raw):
 STORICO_SERIE = {
     "info.pdc.firmware": ("Pompa di calore", "Firmware modulo Wi-Fi"),
     "info.pdc.versioni": ("Pompa di calore", "Software e firmware schede"),
-    "info.pdc.driver": ("Pompa di calore", "Driver SmartThings"),
+    "info.pdc.driver": ("Pompa di calore", next((f["dispositivi"]["info.pdc.driver"] for f in FONTI.values()
+                                                  if "info.pdc.driver" in f.get("dispositivi", {})), "Driver")),
     "info.pdc.piattaforma": ("Pompa di calore", "Piattaforma"),
     "info.nt.firmware": ("Smarther", "Firmware"),
 }
@@ -299,7 +304,7 @@ def storico_versioni(app, massimo=40):
 
 
 # --------------------------------------------------------------------------
-# Impostazioni installatore (FSV): quello che la pompa comunica tramite SmartThings, in sola lettura
+# Impostazioni installatore (FSV): quello che la pompa comunica, in sola lettura
 # --------------------------------------------------------------------------
 # Codice: (nome, unita', valore di riferimento, minimo, massimo). Le etichette sono mie, in italiano; il significato
 # dei codici viene dal manuale Samsung EHS Mono (riassunto nella guida FSV di Dwellsee). Il valore di riferimento e'
@@ -623,18 +628,14 @@ def impostazioni_installatore(app, ult, cron_regolazioni=None):
 
 
 # --------------------------------------------------------------------------
-# Regolazioni: temperatura e modo dell'acqua calda, modo della pompa (comandi standard di SmartThings)
+# Regolazioni: temperatura e modo dell'acqua calda, modo della pompa
 # --------------------------------------------------------------------------
-REGOLAZIONI = {
-    "acs_setpoint": {"nome": "Temperatura obiettivo acqua calda", "gruppo": "Acqua calda", "comp": "main",
-                     "cap": "thermostatCoolingSetpoint", "cmd": "setCoolingSetpoint", "serie": "acs.setpoint",
-                     "tipo": "num", "unita": "°C"},
-    "acs_modo": {"nome": "Modo acqua calda", "gruppo": "Acqua calda", "comp": "main", "cap": "airConditionerMode",
-                 "cmd": "setAirConditionerMode", "serie": "pdc.modo", "tipo": "txt", "unita": ""},
-    "pompa_modo": {"nome": "Modo della pompa", "gruppo": "Pompa", "comp": "INDOOR", "cap": "airConditionerMode",
-                   "cmd": "setAirConditionerMode", "serie": "risc.modo", "tipo": "txt", "unita": ""},
+REGOLAZIONI = {     # come le scrive la fonte sta nel suo conf.json
+    "acs_setpoint": {"nome": "Temperatura obiettivo acqua calda", "gruppo": "Acqua calda", "serie": "acs.setpoint", "tipo": "num", "unita": "°C"},
+    "acs_modo": {"nome": "Modo acqua calda", "gruppo": "Acqua calda", "serie": "pdc.modo", "tipo": "txt", "unita": ""},
+    "pompa_modo": {"nome": "Modo della pompa", "gruppo": "Pompa", "serie": "risc.modo", "tipo": "txt", "unita": ""},
 }
-REG_MODI = {   # valore SmartThings, nome, avviso da mostrare nella conferma
+REG_MODI = {   # valore, nome, avviso da mostrare nella conferma
     "acs_modo": [("eco", "Eco", "Scalda con la sola pompa di calore e tiene l'acqua un po' più fredda (vedi FSV 5021)."),
                  ("std", "Standard", ""),
                  ("power", "Potenza", "Scalda più in fretta: la resistenza del bollitore, se c'è, parte subito."),
@@ -707,7 +708,7 @@ def api_dispositivi(app, q):
     cfg = app.cfg.leggi()
     cfg.setdefault("dispositivi", {})
     ult = app.db.ultimi_dict()
-    tol = max(900, int(app.intervallo_pdc() * 3))
+    tol = max(app.fonte["tempi"]["buco"], int(app.intervallo_pdc() * 3))
     out = cornice(app, ora)
     try:
         boost_riprendi(app)

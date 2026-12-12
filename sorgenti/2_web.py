@@ -7,9 +7,7 @@
 import bisect
 import collections
 import gzip
-import hmac
 import queue
-import secrets
 import struct
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -221,7 +219,7 @@ MODI = ("casa", "acs", "riposo", "nodati")
 
 
 def campioni_freq(db, da, a, soglia=5.0):
-    """{ts: Hz} del compressore, senza i campioni 'fantasma': ogni tanto SmartThings consegna un campione di ciclo con Hz>0
+    """{ts: Hz} del compressore, senza i campioni 'fantasma': ogni tanto una fonte in ritardo consegna un campione di ciclo con Hz>0
     e mandata alta mentre l'acqua dell'impianto (INDOOR, in tempo reale) dice che la pdc e' ferma da minuti. Il campione con
     Hz>0 si scarta se la sua mandata e' lontana piu' di 'soglia' gradi da TUTTE le letture dell'acqua nei 2 minuti prima e dopo.
     Una sola lettura non basta: quando la valvola cambia, l'acqua crolla di 15 gradi in pochi secondi."""
@@ -233,8 +231,9 @@ def campioni_freq(db, da, a, soglia=5.0):
     if not acqua or not mandata:
         return freq
     at = [t for t, _ in acqua]
+    storia = db.storia_fonte()
     for ts, hz in list(freq.items()):
-        if hz <= 0 or ts not in mandata:
+        if hz <= 0 or ts not in mandata or not ritardata(storia, ts):
             continue
         vicine = [v for _, v in acqua[bisect.bisect_left(at, ts - 120):bisect.bisect_right(at, ts + 120)]]
         if vicine and all(abs(mandata[ts] - v) > soglia for v in vicine):
@@ -245,13 +244,14 @@ def campioni_freq(db, da, a, soglia=5.0):
 MODI_ESTENSIONE = 6 * 3600     # quanto si guarda oltre i bordi della finestra per trovare inizio e fine veri del primo e dell'ultimo tratto
 
 
-def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=300, estendi=True):
+def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
     """Cosa stava facendo la pdc, a intervalli di 5 minuti.
     casa = riscaldamento casa, acs = acqua calda, riposo, nodati.
     Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA."""
     ora = int(ora or time.time())
     a = min(int(a), ora)
     da = int(da)
+    passo = passo or tempo(db, "passo", da, a)
     if a <= da:
         return {"segmenti": [], "minuti": {m: 0 for m in MODI}, "reali": [], "gruppi": []}
     inizio = da - da % passo
@@ -261,6 +261,7 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=300, estendi=True):
     cambi = q_cambi(db, "pdc.valvola", inizio, a)
     cella, celle = inizio, []
     noto = None  # (fine cella, modo) dell'ultimo campione vero del compressore
+    in_ritardo = ritardata(db.storia_fonte(), ora)
     while cella < a:
         fine = cella + passo
         j = bisect.bisect_left(freq_ts, cella)
@@ -272,8 +273,8 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=300, estendi=True):
         elif campione is not None and freq[campione] > 0:
             modo = "casa" if stato_a(cambi, campione) in (None, "room") else "acs"
         elif (campione is None and cella >= ora - 600 and noto and noto[1] in ("casa", "acs")
-              and cella - noto[0] <= 600):
-            # ultimi minuti: il campione del compressore arriva da SmartThings con parecchi minuti di
+              and cella - noto[0] <= 600 and in_ritardo):
+            # ultimi minuti: il campione del compressore puo' arrivare con parecchi minuti di
             # ritardo, quindi non e' ancora presente. Si tiene lo stato dell'ultimo campione VERO
             # (non quello di celle gia' dedotte), purche' recente.
             modo = noto[1]
@@ -348,7 +349,7 @@ def _fsv(ult, codice):
 
 def zona_curva(ult):
     """Quale curva climatica sta usando la pompa: (1 o 2, da dove lo so). Il codice 2041 la sceglie (1 = zona 1,
-    pavimento; 2 = zona 2, ventilconvettori), ma SmartThings non lo comunica per tutte le pompe: senza, si assume
+    pavimento; 2 = zona 2, ventilconvettori), ma non tutte le fonti lo comunicano: senza, si assume
     la zona 1, che e' quella di default."""
     z = _fsv(ult, "2041")
     if z in (1.0, 2.0):
@@ -372,10 +373,12 @@ def dati_curva(db, ult, da, a, esterna_ora):
         passo = len(punti) / 300
         punti = [punti[int(i * passo)] for i in range(300)]
     curva = (t1, m1, t2, m2)
+    r = ult.get("risc.mandata_obiettivo")      # la pompa dice a che mandata punta: meglio della formula
+    vera = r[2] if r and r[2] is not None and time.time() - r[1] <= tempo(db, "buco", da, a) else None
+    attesa = vera if vera is not None else mandata_calcolata(curva, esterna_ora) if esterna_ora is not None else None
     return {"basso": {"esterna": t1, "mandata": m1}, "alto": {"esterna": t2, "mandata": m2},
             "zona": zona, "zona_fonte": fonte, "punti": punti, "lungo": a - da > 86400,
-            "ora": {"esterna": esterna_ora,
-                    "mandata": mandata_calcolata(curva, esterna_ora) if esterna_ora is not None else None}}
+            "ora": {"esterna": esterna_ora, "mandata": attesa, "vera": vera is not None}}
 
 
 # --------------------------------------------------------------------------
@@ -428,11 +431,11 @@ NOMI_MODO_ACS = {"std": "Standard", "eco": "Eco", "power": "Potenza", "force": "
 
 
 def modo_istantaneo(db, ora, tol, valvola):
-    """Cosa fa la pdc ADESSO. I campioni del compressore arrivano da SmartThings con minuti di ritardo (e piu' di rado quando
+    """Cosa fa la pdc ADESSO. Con una fonte in ritardo i campioni del compressore arrivano dopo minuti (e piu' di rado quando
     la pdc e' ferma), l'acqua dell'impianto (INDOOR) invece e' in tempo reale: la si usa per anticipare i cambi di stato,
     ma solo guardando cosa fa l'acqua IN QUESTO MOMENTO (sale o scende), mai cosa e' successo 15 minuti fa."""
     modo = modo_corrente(db, ora, tol)
-    if valvola is None:
+    if valvola is None or not ritardata(db.storia_fonte(), ora):
         return modo
     acqua = q_serie(db, "risc.acqua", ora - 900, ora)
     if len(acqua) < 3:
@@ -1239,8 +1242,8 @@ def api_dashboard(app, q):
     out = cornice(app, ora)
     out.update({
         "da": da, "a": a,
-        "modo": modo, "accesso_st": info_accesso_st(app),
-        "refresh": info_refresh(app),
+        "modo": modo,
+        "refresh": app.fonte["refresh"](app) if "refresh" in app.fonte else {"attivo": False, "stato": "spento"},
         "meteo": meteo_info(app),
         "riscaldamento": {
             "stato": stato_risc, "temp": acqua,
@@ -1286,15 +1289,12 @@ def api_dashboard(app, q):
 # Pezzo 3: Analisi (grafici storici) ed Efficienza (COP, energia, cicli)
 # --------------------------------------------------------------------------
 
-def info_accesso_st(app):
-    """Come si autentica SmartThings: OAuth (si rinnova da solo) o token personale (24 ore)."""
+def info_accesso(app):
+    """Come si autentica la fonte dei dati (None se non ha un accesso)."""
     if app.demo:
-        return {"tipo": "demo"}
-    if not app.token_st.usa_pat():
-        oa = app.cfg.leggi()["smartthings"]["oauth"]
-        return {"tipo": "oauth", "scade": int(float(oa.get("expires_at") or 0)) or None}
-    eta = app.token_st.eta_pat_ore()
-    return {"tipo": "pat", "eta_ore": round(eta, 1) if eta is not None else None}
+        return {"tipo": "demo", "testo": "Demo"}
+    f = app.fonte.get("accesso")
+    return f(app) if f else None
 
 
 def ultimo_ciclo(db, ora):
@@ -1322,22 +1322,10 @@ def ultimo_ciclo(db, ora):
     return {"inizio": i, "fine": f, "modo": "+".join(modi), "kwh": kwh if kwh and kwh > 0 else None}
 
 
-def info_refresh(app):
-    """Stato del 'refresh' dei dati del compressore (smartthings.refresh): {attivo, stato, ogni, inviati, ultimo, messaggio}."""
-    try:
-        cfg = (app.cfg.leggi()["smartthings"].get("refresh")) or {}
-        sv = next((x for x in app.servizi if x.sigla == "st"), None)
-        i = getattr(sv, "refresh_info", None) or {}
-        return {"attivo": bool(cfg.get("attivo")), "stato": i.get("stato", "spento"), "ogni": max(30, int(cfg.get("ogni_secondi") or 60)),
-                "inviati": i.get("inviati", 0), "ultimo": i.get("ultimo"), "messaggio": i.get("messaggio")}
-    except Exception:
-        return {"attivo": False, "stato": "spento"}
-
-
 def ritardo_ciclo(db, ora):
     """Ritardo con cui arrivano i campioni del compressore, ultime 24 h: {n, tipico_min, max_min} (None se pochi dati)."""
     v = sorted(x for _, x in q_serie(db, "diag.ritardo_ciclo", ora - 86400, ora))
-    if len(v) < 5:
+    if len(v) < 5 or not ritardata(db.storia_fonte(), ora):
         return None
     return {"n": len(v), "tipico_min": round(v[len(v) // 2] / 60, 1), "max_min": round(v[-1] / 60, 1)}
 
@@ -1428,6 +1416,8 @@ def cornice(app, ora):
                for s in app.servizi]
     r = ult.get("acs.temperatura")
     return {"ora": ora, "demo": app.demo, "intervallo": app.intervallo_pdc(), "servizi": servizi,
+            "fonte": {"nome": app.fonte["nome"], "comanda": "comandi" in app.fonte,
+                      "avvisi": {c: t for f in FONTI.values() for c, t in f.get("avvisi_brevi", {}).items()}},
             "ultimo_ok": max([s["ultimo_ok"] or 0 for s in servizi] + [r[1] if r else 0]),
             "eventi": [{"ts": e[0], "codice": e[1], "livello": e[2], "testo": e[3]}
                        for e in app.db.eventi_recenti(30) if e[4] is None]}
@@ -1465,7 +1455,7 @@ def q_griglia(db, serie, da, a, n):
 
 
 def q_potenza_a_gradini(db, da, a):
-    """Potenza elettrica come 'gradini': ogni rapporto di SmartThings vale per la sua finestra (inizio-fine) ed e' una media,
+    """Potenza elettrica come 'gradini': ogni rapporto di consumo vale per la sua finestra (inizio-fine) ed e' una media,
     non un istante. Cosi' la linea e' continua e dice la verita' (prima: un punto ogni ~15 min, spezzato in tanti pezzetti)."""
     righe = db.tutti("SELECT p.ts, p.valore, f.valore FROM misure p LEFT JOIN misure f ON f.serie='en.finestra_s' AND f.ts=p.ts "
                      "WHERE p.serie='pot.watt' AND p.ts BETWEEN ? AND ? ORDER BY p.ts", int(da), int(a) + 3 * 3600)
@@ -1688,7 +1678,8 @@ def target_mandata_punti(db, vecchi, da, a, n):
         if None in v or v[1] <= v[0]:
             continue
         nuovi.append([t, mandata_calcolata((v[0], v[2], v[1], v[3]), est)])
-    return prima + nuovi
+    veri = dict(q_griglia(db, "risc.mandata_obiettivo", da2, a, n)[0])      # dove c'e' il dato della pompa, vince
+    return prima + sorted([t, v] for t, v in {**dict(nuovi), **veri}.items())
 
 
 @api("/api/analisi")
@@ -1728,12 +1719,25 @@ def _celle(db, serie, da, a, passo):
 
 
 KW_PER_LMIN_K = 0.0698      # 4,186 kJ/(kg*K) / 60 : acqua, 1 L ~ 1 kg
+def _celle_contatore(db, serie, da, a, passo):
+    """{cella: aumento} di un contatore che cresce, solo dove la lettura prima e' vicina (oltre il "buco" della fonte
+    non si sa a quale fetta di tempo dare l'aumento)."""
+    buco = tempo(db, "buco", da, a)
+    out, prima = {}, None
+    for b, ts, v in db.tutti("SELECT (ts-?)/? AS b, MAX(ts), MAX(valore) FROM misure WHERE serie=? AND ts>=? AND ts<? "
+                             "GROUP BY b ORDER BY b", da - buco, passo, serie, da - buco, a):
+        cella = b - buco // passo
+        if prima and cella >= 0 and ts - prima[0] <= buco:
+            out[cella] = max(0.0, v - prima[1])
+        prima = (ts, v)
+    return out
 
 
-def cicli_compressore(db, da, a, ora, gap=900):
+def cicli_compressore(db, da, a, ora):
     """Cicli del compressore letti direttamente dai campioni (risoluzione ~2 minuti, non 5):
     [(inizio, fine, modo)] con modo casa/acs secondo la valvola all'inizio. Esclude il ciclo ancora in corso."""
     da, a = int(da), min(int(a), int(ora))
+    gap, dura = tempo(db, "buco", da, a), tempo(db, "campione", da, a)
     camp = q_serie(db, "ciclo.freq_compressore", da - gap, a)
     cambi = q_cambi(db, "pdc.valvola", da - gap, a)
     cicli, inizio, ultimo = [], None, None
@@ -1744,7 +1748,7 @@ def cicli_compressore(db, da, a, ora, gap=900):
     for ts, hz in camp:
         if hz > 0:
             if inizio is not None and ts - ultimo > gap:      # buco nei dati: il ciclo era finito
-                chiudi(ultimo + 120)
+                chiudi(ultimo + dura)
                 inizio = None
             if inizio is not None and (stato_a(cambi, ts) in (None, "room")) != (stato_a(cambi, inizio) in (None, "room")):
                 chiudi(ts)                                   # la valvola ha cambiato destinazione: altro ciclo
@@ -1756,7 +1760,7 @@ def cicli_compressore(db, da, a, ora, gap=900):
             chiudi(ts)
             inizio = None
     if inizio is not None and int(ora) - ultimo > gap:
-        chiudi(ultimo + 120)
+        chiudi(ultimo + dura)
     return cicli
 
 
@@ -1990,11 +1994,12 @@ def cop_approssimato(dt_casa, dt_acs):
     return any(x is not None and x < COP_DT_MIN for x in (dt_casa, dt_acs))
 
 
-def calcola_efficienza(db, da, a, tol, ora, passo=300):
+def calcola_efficienza(db, da, a, tol, ora, passo=None):
     """Per ogni giorno locale: energia elettrica e calore prodotto stimato (portata x salto termico)
     separati tra riscaldamento casa e acqua calda, COP, cicli. Il calore e' una STIMA."""
     da = int(da)
     a = min(int(a), int(ora))
+    passo = passo or tempo(db, "passo", da, a)
     modi = calcola_modi(db, da, a, tol, ora, passo, estendi=False)
     modo_cella = {}
     for s0, s1, m in modi["segmenti"]:
@@ -2005,6 +2010,11 @@ def calcola_efficienza(db, da, a, tol, ora, passo=300):
     freq, portata = _celle(db, "ciclo.freq_compressore", da, a, passo), _celle(db, "ciclo.portata", da, a, passo)
     mand, rit = _celle(db, "ciclo.mandata", da, a, passo), _celle(db, "ciclo.ritorno", da, a, passo)
     pot, est = _celle(db, "pot.watt", da, a, passo), _celle(db, "ciclo.esterna", da, a, passo)
+    calore_vero = _celle_contatore(db, "en.calore_wh", da, a, passo)    # dove manca, il calore si stima
+    celle_calore = {"misurato": 0, "stimato": 0}
+    storia = db.storia_fonte()      # con una fonte in ritardo il contatore va a scatti: non si divide fra le fette
+    el_vera = {i: wh / 1000.0 for i, wh in _celle_contatore(db, "en.totale_wh", da, a, passo).items()
+               if not ritardata(storia, da + i * passo)}
     giorni, bins = {}, {"casa": {}, "acs": {}}
     coperte = {"casa": 0, "acs": 0}
     totali_celle = {"casa": 0, "acs": 0}
@@ -2024,19 +2034,25 @@ def calcola_efficienza(db, da, a, tol, ora, passo=300):
             continue
         if i in est:
             g["est"].append(est[i])
-        w = pot.get(i)
-        if w is not None:
-            g["el"][m] += w / 1000.0 * ore_h
+        kwh_el = el_vera[i] if i in el_vera else pot[i] / 1000.0 * ore_h if i in pot else None
+        if kwh_el is not None:
+            g["el"][m] += kwh_el
         if m in ("casa", "acs"):
             g["min"][m] += passo // 60
             totali_celle[m] += 1
-            if w is not None and i in portata and i in mand and i in rit and freq.get(i, 0) > 0:
-                kw = max(0.0, KW_PER_LMIN_K * portata[i] * (mand[i] - rit[i]))
-                kwh_el, kwh_th = w / 1000.0 * ore_h, kw * ore_h
+            vero = calore_vero.get(i)
+            stimabile = i in portata and i in mand and i in rit and freq.get(i, 0) > 0
+            if kwh_el is not None and (vero is not None or stimabile):
+                if vero is not None:
+                    kwh_th = vero / 1000.0
+                    celle_calore["misurato"] += 1
+                else:
+                    kwh_th = max(0.0, KW_PER_LMIN_K * portata[i] * (mand[i] - rit[i])) * ore_h
+                    celle_calore["stimato"] += 1
+                    g["dt"][m][0] += max(0.0, mand[i] - rit[i])      # salto termico medio: serve a dire quanto e' (im)preciso il COP
+                    g["dt"][m][1] += 1
                 g["calore"][m] += kwh_th
                 g["el_cop"][m] += kwh_el
-                g["dt"][m][0] += max(0.0, mand[i] - rit[i])      # salto termico medio: serve a dire quanto e' (im)preciso il COP
-                g["dt"][m][1] += 1
                 coperte[m] += 1
                 if i in est and kwh_el > 0:
                     b = int(math.floor(est[i] / 2.0)) * 2
@@ -2081,9 +2097,10 @@ def calcola_efficienza(db, da, a, tol, ora, passo=300):
     curva_cop = {}
     for m in ("casa", "acs"):
         curva_cop[m] = [{"da": b, "a": b + 2, "cop": round(d[0] / d[1], 2), "ore": round(d[2] * ore_h, 1)}
-                        for b, d in sorted(bins[m].items()) if d[2] >= 6 and d[1] > 0]
+                        for b, d in sorted(bins[m].items()) if d[2] * passo >= 1800 and d[1] > 0]     # almeno mezz'ora di dati
     return {
         "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbrinamenti, "sbr": sbr, "cop_dt_min": COP_DT_MIN,
+        "calore": "stimato" if not celle_calore["misurato"] else "in parte" if celle_calore["stimato"] else "misurato",
         "tot": {"el_casa": round(tot["el"]["casa"], 1), "el_acs": round(tot["el"]["acs"], 1),
                 "el_riposo": round(tot["el"]["riposo"], 1),
                 "calore_casa": round(tot["calore"]["casa"], 1), "calore_acs": round(tot["calore"]["acs"], 1),

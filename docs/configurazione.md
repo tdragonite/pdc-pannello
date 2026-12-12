@@ -29,7 +29,7 @@ I comandi «da guardare» (`stato`, `telegram-prova`…) si lanciano a mano con 
 
 | Sezione | Cosa c'è |
 |---|---|
-| `generale` | `porta` (7000), `host` (`0.0.0.0` = raggiungibile dalla rete; `127.0.0.1` = solo da quella macchina; `--host` all'avvio ha la precedenza), `intervallo_pdc_secondi` (60, minimo 20), `intervallo_netatmo_secondi` (120), `database`, `sessione_giorni` (30), `porta_lock` |
+| `generale` | `porta` (7000), `host` (`0.0.0.0` = raggiungibile dalla rete; `127.0.0.1` = solo da quella macchina; `--host` all'avvio ha la precedenza), `intervallo_pdc_secondi` (60, minimo 20), `intervallo_netatmo_secondi` (120), `database`, `sessione_giorni` (30), `porta_lock`, `fonte` (da dove arrivano i dati della pompa: vuoto = SmartThings; serve il riavvio) |
 | `accesso` | utente e hash della password (non scrivere l'hash a mano); `chiave_proxy` (facoltativa, almeno 32 caratteri): login già fatto dal reverse proxy |
 | `smartthings` | `device_id`, `pat`, `oauth` (compilato da `st-oauth`; i token ruotano da soli) e `refresh` (`attivo`, `ogni_secondi`: vedi «Dati più freschi») |
 | `netatmo` | chiavi dell'app, token (ruotano da soli), `home_id`, `room_id` |

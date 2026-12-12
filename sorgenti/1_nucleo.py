@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Pannello locale per pompa di calore Samsung EHS (SmartThings) + Smarther (Netatmo).
+Pannello locale per pompa di calore Samsung EHS + Smarther (Netatmo).
 
 Cosa fa:
-  - legge a intervalli SmartThings (pompa) e Netatmo (Smarther) e salva tutto in SQLite (dati/pdc.db)
+  - legge la pompa dalla fonte scelta (sorgenti/fonti) e lo Smarther da Netatmo e salva tutto in SQLite (dati/pdc.db)
   - decodifica i dati "ehsCycleData" (mandata, ritorno, esterna, portata, Hz, pompa)
   - serve il pannello web (Dashboard, Analisi, Efficienza, Dispositivi, Impostazioni, Changelog)
   - avvisi Telegram, plugin (Alexa, widget), backup e compattazione notturni
@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.27.2"
+VERSIONE = "0.28.0"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -64,116 +64,40 @@ if sys.version_info < (3, 10):
     sys.exit(f"Serve Python 3.10 o piu' recente (hai la {sys.version.split()[0]}): scaricalo da python.org e rilancia il pannello.")
 
 AQUI = Path(__file__).resolve().parent
-ST_API = "https://api.smartthings.com/v1"
-ST_BASE = "https://api.smartthings.com"
 NT_BASE = "https://api.netatmo.com"
 
 log = logging.getLogger("pdc")
 
+# Le fonti dei dati della pompa: ognuna si descrive da sola in sorgenti/fonti/<nome>/ (conf.json e, se serve, fonte.py);
+# costruisci.py le mette qui dentro. Il pannello chiede, non sa chi sono. Chiavi usate (tutte facoltative tranne "nome"):
+# nome, tempi (passo dei calcoli, durata di un campione, buco massimo, intervallo), attese (le serie che deve mandare:
+# il registro dice se qualcuna e' ferma), predefinita, ritardata (dati in ritardo: servono le correzioni), sigla, config, avvisi, avvisi_brevi,
+# spiegano_silenzio, impostazioni, dispositivi; e dal programma: prepara, lettore, comandi, accesso, refresh,
+# ridecodifica, diagnostica, migra_config
+FONTI = {}
 
-# ==========================================================================
-# DECODIFICA DEI DATI CICLO (samsungce.ehsCycleData)
-# ==========================================================================
-# Fonte: "Cycle Data Decoding Guide" di Dwellsee (ricavata per reverse engineering,
-# Samsung non la documenta) + controllo sui dati reali di questa pdc.
-# Il layout si sceglie dalla LUNGHEZZA del blob: per la tua pdc indoor = 31 byte, outdoor = 28.
-# valore = (byte + offset) * scala.  Un byte uguale a uno dei "nulli" = dato non disponibile.
-# Si puo' correggere tutto da config.json -> "mappa_ciclo" senza toccare il codice
-# (poi:  python pdc_pannello.py ridecodifica).
-
-def _t(byte, minimo=-20, massimo=100):
-    """temperatura: byte - 55 gradi"""
-    return {"byte": byte, "tipo": "u8", "offset": -55, "scala": 1, "min": minimo,
-            "max": massimo, "nulli": [5, 255], "unita": "°C", "attivo": True}
+# le serie che vengono dalla pompa: quelle piu' vecchie dell'ultimo cambio di fonte non sono «di adesso»
+SERIE_POMPA = ("acs.", "risc.", "pot.", "en.", "ciclo.", "pdc.", "info.pdc.", "fsv.")
 
 
-def _u8(byte, unita, scala=1, minimo=0, massimo=100):
-    return {"byte": byte, "tipo": "u8", "offset": 0, "scala": scala, "min": minimo,
-            "max": massimo, "nulli": [255], "unita": unita, "attivo": True}
+def fonte_predefinita():
+    return next((i for i, f in FONTI.items() if f.get("predefinita")), next(iter(FONTI)))
 
 
-def _hz(byte):
-    return {"byte": byte, "tipo": "u16", "offset": 0, "scala": 1, "min": 0, "max": 200,
-            "nulli": [65535], "unita": "Hz", "attivo": True}
+def fonte_in(storia, t):
+    """La fonte in uso all'istante t, dalla storia [[istante, fonte]]; prima della storia c'era solo quella predefinita."""
+    return next((f for quando, f in reversed(storia) if quando <= t), None) or fonte_predefinita()
 
 
-def _portata31(byte=6):
-    """Portata del formato a 31 byte: i byte 6-7 insieme sono UN numero a 16 bit, in decimi di L/min (guida Dwellsee,
-    corretta l'8-9/11/2026). Sopra 60 L/min e' un campione corrotto (la pompa a volte rimanda lo stesso istante col valore
-    moltiplicato per 10 e tagliato a 16 bit): si scarta."""
-    return {"byte": byte, "tipo": "u16", "offset": 0, "scala": 0.1, "min": 0, "max": 60,
-            "nulli": [65535], "unita": "L/min", "attivo": True}
+def tempo(db, chiave, da, a):
+    """Un tempo dei calcoli per la finestra [da, a]: quello della fonte PIU' LENTA fra quelle presenti nel periodo."""
+    storia = db.storia_fonte()
+    presenti = {fonte_in(storia, da)} | {f for quando, f in storia if da < quando <= a}
+    return max(FONTI[f]["tempi"][chiave] for f in presenti if f in FONTI)
 
 
-_OUTDOOR = {
-    "freq_compressore": _hz(0),
-    "freq_target": _hz(2),
-    "scarico": _t(5, -20, 150),
-    "evaporazione": _t(6),
-    "esterna": _t(8, -40, 60),
-}
-
-MAPPA_CICLO_DEFAULT = {
-    "_nota": "valore = (byte + offset) * scala. Fonte: guida di decodifica Dwellsee. Per disattivare "
-             "un campo metti \"attivo\": false. Dopo ogni modifica: python pdc_pannello.py ridecodifica",
-    "outdoor_28": dict(_OUTDOOR, aspirazione=_t(7), scarico=_t(4, -20, 150)),     # su questa pdc lo scarico e' nel byte 4 (il 5 e' sempre 255)
-    "outdoor_18": dict(_OUTDOOR),
-    "indoor_31": {
-        "ritorno": _t(2),
-        "mandata": _t(3),
-        "portata": _portata31(),
-        "vel_pompa": _u8(8, "%"),
-        "acs_ciclo": _t(27),
-    },
-    "indoor_36": {
-        "ritorno": _t(2),
-        "mandata": _t(3),
-        "portata": _portata31(),   # come il formato a 31 byte (guida Dwellsee: byte 6-7, 16 bit)
-        "vel_pompa": _u8(8, "%"),
-    },
-    "indoor_24": {
-        "evap_ingresso": _t(0),
-        "evap_uscita": _t(1),
-        "ritorno": _t(2),
-        "portata": _u8(7, "L/min", 1, 0, 60),
-        "vel_pompa": _u8(8, "%"),
-    },
-}
-
-_TIPI_CAMPO = {"u8": (1, False), "s8": (1, True), "u16": (2, False), "s16": (2, True)}
-
-
-def decodifica_ciclo(tipo, hexstr, mappa):
-    """tipo = 'indoor' | 'outdoor'.  Restituisce (layout, {nome: valore}, problema)."""
-    try:
-        b = bytes.fromhex(hexstr)
-    except (ValueError, TypeError):
-        return None, {}, "dati esadecimali non validi"
-    chiave = f"{tipo}_{len(b)}"
-    campi = mappa.get(chiave)
-    if not isinstance(campi, dict):
-        return None, {}, f"formato sconosciuto: {tipo} di {len(b)} byte"
-    out = {}
-    for nome, c in campi.items():
-        if nome.startswith("_") or not isinstance(c, dict) or not c.get("attivo", True):
-            continue
-        try:
-            n, con_segno = _TIPI_CAMPO[c.get("tipo", "u8")]
-            i = int(c["byte"])
-            if i + n > len(b):
-                continue
-            grezzo = int.from_bytes(b[i:i + n], "big", signed=con_segno)
-            if grezzo in c.get("nulli", []):
-                continue
-            val = round((grezzo + c.get("offset", 0)) * c.get("scala", 1), 3)
-            if c.get("min") is not None and val < c["min"]:
-                continue
-            if c.get("max") is not None and val > c["max"]:
-                continue
-            out[nome] = val
-        except (KeyError, ValueError, TypeError):
-            continue
-    return chiave, out, None
+def ritardata(storia, t):
+    return bool(FONTI.get(fonte_in(storia, t), {}).get("ritardata"))
 
 
 # ==========================================================================
@@ -232,7 +156,7 @@ def http_json(metodo, url, headers=None, dati=None, timeout=30):
         raw, code = e.read().decode("utf-8", "replace"), e.code
     except (URLError, OSError) as e:  # include timeout e connessione rifiutata
         motivo = getattr(e, "reason", e)
-        raise ErroreAPI("rete", 0, f"rete non raggiungibile: {motivo}")
+        raise ErroreAPI("rete", 0, f"rete non raggiungibile: {motivo}") from e
     try:
         return code, (json.loads(raw) if raw.strip() else {})
     except ValueError:
@@ -263,7 +187,7 @@ TEMPLATE = {
         "indirizzo_pubblico": "",      # es. https://pdc.esempio.it: dove il pannello si raggiunge da internet (dietro un reverse proxy)
         "host": "0.0.0.0",
         "porta_lock": 7099,
-        "intervallo_pdc_secondi": 60,
+        "fonte": "",                   # da dove arrivano i dati della pompa: il nome di una cartella di sorgenti/fonti
         "intervallo_netatmo_secondi": 120,
         "database": "dati/pdc.db",
         "sessione_giorni": 30,
@@ -298,18 +222,6 @@ TEMPLATE = {
         "utente": "", "password": "", "password_hash": "",
         "chiave_proxy": "",      # facoltativa (almeno 32 caratteri): login gia' fatto dal reverse proxy, vedi accesso_dal_proxy()
     },
-    "smartthings": {
-        "device_id": "",
-        "pat": "",
-        "oauth": {"client_id": "", "client_secret": "", "access_token": "",
-                  "refresh_token": "", "expires_at": 0},
-        "refresh": {
-            "_nota": "Facoltativo. SmartThings consegna i dati del compressore con 4-5 minuti di ritardo. Con 'attivo' il pannello, "
-                     "SOLO mentre la pompa lavora, le chiede di aggiornarsi (comando 'refresh') ogni 'ogni_secondi' secondi. "
-                     "Non cambia nessuna impostazione della pompa; serve il permesso di comando del token (x:devices:*).",
-            "attivo": False, "ogni_secondi": 60,
-        },
-    },
     "netatmo": {"client_id": "", "client_secret": "", "access_token": "", "refresh_token": "",
                 "expires_at": 0, "home_id": "", "room_id": "",
                 "webhook_attivo": True, "webhook_segreto": ""},
@@ -321,12 +233,15 @@ TEMPLATE = {
     "telegram": {},        # riempito sotto da TELEGRAM_DEFAULT (parte Telegram)
     "allarmi": {},         # idem da ALLARMI_DEFAULT
     "plugin": {},          # una sottosezione per plugin (cartella plugin): {"nome": {"attivo": false, ...}}
-    "mappa_ciclo": MAPPA_CICLO_DEFAULT,
 }
 
 
 def aggiungi_default_pezzi():
-    """I valori predefiniti di Telegram e allarmi sono definiti nella loro parte del file."""
+    """I valori predefiniti di Telegram e allarmi sono definiti nella loro parte del file; quelli delle fonti nel loro conf."""
+    TEMPLATE["generale"]["fonte"] = fonte_predefinita()
+    for f in FONTI.values():
+        for k, v in f.get("config", {}).items():
+            TEMPLATE.setdefault(k, {}).update(copy.deepcopy(v))
     TEMPLATE["telegram"] = copy.deepcopy(TELEGRAM_DEFAULT)
     TEMPLATE["allarmi"] = copy.deepcopy(ALLARMI_DEFAULT)
 
@@ -397,21 +312,13 @@ class Config:
                     dove[percorso[-1]] = nuovo[percorso[-1]]
                     mod = True
             return mod
-        def rinnova_portata(raw):
-            """La portata del formato a 31 byte si legge dai byte 6-7 (16 bit), non dal solo byte 7: si aggiorna SOLO se nel file
-            c'e' ancora identica la vecchia definizione (se l'hai cambiata a mano non si tocca)."""
-            vecchia = {"byte": 7, "tipo": "u8", "offset": 0, "scala": 0.1, "min": 0, "max": 60,
-                       "nulli": [255], "unita": "L/min", "attivo": True}
-            ind = (raw.get("mappa_ciclo") or {}).get("indoor_31") if isinstance(raw.get("mappa_ciclo"), dict) else None
-            if isinstance(ind, dict) and ind.get("portata") == vecchia:
-                ind["portata"] = _portata31()
-                return True
-            return False
         with self.lock:
             raw = self._raw()
             mod = rec(raw, TEMPLATE)
             mod = rinnova(raw) or mod
-            mod = rinnova_portata(raw) or mod
+            for f in FONTI.values():
+                if "migra_config" in f:
+                    mod = f["migra_config"](raw) or mod
             if mod:
                 self._scrivi(raw)
                 return True
@@ -425,9 +332,9 @@ class Config:
         try:
             return json.loads(self.path.read_text(encoding="utf-8-sig"))
         except FileNotFoundError:
-            raise ErroreConfig(f"Manca {self.path.name}")
+            raise ErroreConfig(f"Manca {self.path.name}") from None
         except ValueError as e:
-            raise ErroreConfig(f"{self.path.name} non e' un JSON valido ({e}). Controlla virgole e virgolette.")
+            raise ErroreConfig(f"{self.path.name} non e' un JSON valido ({e}). Controlla virgole e virgolette.") from e
 
     def leggi(self):
         with self.lock:
@@ -486,6 +393,7 @@ class DB:
     HEARTBEAT = 900  # le grandezze "lente" (setpoint...) si risalvano se invariate dopo 15 min
 
     def __init__(self, path):
+        self._storia = None
         self.path = str(path)
         self.lock = threading.RLock()
         try:
@@ -577,26 +485,33 @@ class DB:
         return cambiati
 
     def ultimi(self):
+        dal = self.cambio_fonte()
         with closing(self._c()) as c:
-            return c.execute("SELECT serie, ts, num, txt FROM ultimo ORDER BY serie").fetchall()
+            righe = c.execute("SELECT serie, ts, num, txt FROM ultimo ORDER BY serie").fetchall()
+        return [r for r in righe if r[1] >= dal or not r[0].startswith(SERIE_POMPA)]
+
+    def storia_fonte(self):
+        """[[istante, fonte]]. Cambia solo all'avvio (annota_fonte), quindi si legge una volta."""
+        if self._storia is None:
+            self._storia = json.loads(self.meta_get("fonte_storia") or "[]")
+        return self._storia
+
+    def cambio_fonte(self):
+        """Istante dell'ultimo cambio di fonte (0 se non si e' mai cambiato)."""
+        storia = self.storia_fonte()
+        return storia[-1][0] if len(storia) > 1 else 0
+
+    def annota_fonte(self, fonte):
+        """Aggiunge alla storia la fonte in uso, se e' cambiata."""
+        storia = self.storia_fonte()
+        if not storia or storia[-1][1] != fonte:
+            log.info("Fonte dei dati: %s", f"cambiata da {storia[-1][1]} a {fonte}" if storia else fonte)
+            self._storia = storia + [[int(time.time()), fonte]]
+            self.meta_set("fonte_storia", json.dumps(self._storia))
 
     def ultimi_dict(self):
         """{serie: (serie, ts, num, txt)}: l'ultimo valore di ogni serie."""
         return {r[0]: r for r in self.ultimi()}
-
-    def ridecodifica(self, mappa):
-        with self.lock, closing(self._c()) as c, c:
-            c.execute("DELETE FROM misure WHERE serie LIKE 'ciclo.%'")
-            c.execute("DELETE FROM ultimo WHERE serie LIKE 'ciclo.%'")
-            righe = c.execute("SELECT tipo, ts, hex FROM ciclo ORDER BY ts").fetchall()
-            n = 0
-            for tipo, ts, hx in righe:
-                _, valori, _ = decodifica_ciclo(tipo, hx, mappa)
-                for nome, v in valori.items():
-                    c.execute("INSERT OR REPLACE INTO misure VALUES(?,?,?)", (f"ciclo.{nome}", ts, v))
-                    self._upsert_ultimo(c, f"ciclo.{nome}", ts, v, None)
-                    n += 1
-            return len(righe), n
 
     # --- meta ---
     def meta_get(self, k, default=None):
@@ -678,10 +593,6 @@ def _ore_locali(lt, giorni=0, ore=0):
     return int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday + giorni, ore, 0, 0, 0, 0, -1)))
 
 
-def _basic(cid, secret):
-    return "Basic " + base64.b64encode(f"{cid}:{secret}".encode()).decode()
-
-
 class _TokenOAuth:
     """Parte comune dei token: un rinnovo OAuth con refresh token. Il refresh token e' MONOUSO: la risposta si salva SUBITO
     in config.json, altrimenti se si perde bisogna rifare l'autorizzazione."""
@@ -717,50 +628,6 @@ class _TokenOAuth:
         return js["access_token"]
 
 
-class TokenST(_TokenOAuth):
-    """Token SmartThings: OAuth (si rinnova da solo) oppure PAT (24 ore, incollato a mano)."""
-
-    def __init__(self, cfg, db):
-        super().__init__(cfg)
-        self.db = db
-
-    def usa_pat(self):
-        oa = self.cfg.leggi()["smartthings"]["oauth"]
-        return not (oa.get("client_id") and oa.get("client_secret") and oa.get("refresh_token"))
-
-    def get(self):
-        with self.lock:
-            c = self.cfg.leggi()["smartthings"]
-            oa = c["oauth"]
-            if not self.usa_pat():
-                if (not self.forza and oa.get("access_token")
-                        and time.time() < float(oa.get("expires_at") or 0) - 300):
-                    return oa["access_token"]
-                return self._rinnova(oa)
-            pat = (c.get("pat") or "").strip()
-            if not pat or pat.startswith("your-"):
-                raise ErroreConfig("SmartThings: manca il token. Incolla il token personale in config.json "
-                                   "(smartthings -> pat) oppure configura OAuth.")
-            h = hashlib.sha256(pat.encode()).hexdigest()[:16]
-            if self.db.meta_get("st_pat_hash") != h:  # token nuovo: parte il conto delle 24 ore
-                self.db.meta_set("st_pat_hash", h)
-                self.db.meta_set("st_pat_ts", int(time.time()))
-            return pat
-
-    def eta_pat_ore(self):
-        t = self.db.meta_get("st_pat_ts")
-        return (time.time() - float(t)) / 3600 if t else None
-
-    def _rinnova(self, oa):
-        return self._rinnova_oauth(
-            "SmartThings", ST_BASE + "/oauth/token",
-            {"Authorization": _basic(oa["client_id"], oa["client_secret"]),
-             "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
-            {"grant_type": "refresh_token", "client_id": oa["client_id"], "refresh_token": oa["refresh_token"]},
-            "SmartThings: il rinnovo del token OAuth e' stato rifiutato. Il refresh token e' scaduto o gia' usato: "
-            "rifai 'python pdc_strumenti.py st-oauth'.", 86400, ("smartthings", "oauth"))
-
-
 class TokenNT(_TokenOAuth):
     def get(self):
         with self.lock:
@@ -784,97 +651,8 @@ class TokenNT(_TokenOAuth):
 # ESTRAZIONE DEI VALORI
 # ==========================================================================
 
-def _v(status, comp, cap, attr):
-    try:
-        return status["components"][comp][cap][attr].get("value")
-    except (KeyError, TypeError, AttributeError):
-        return None
-
-
 def _num(x):
     return float(x) if isinstance(x, (int, float)) and not isinstance(x, bool) else None
-
-
-def estrai_st(status, mappa, ts):
-    """Stato SmartThings -> Rec. Nomi delle serie in italiano, stabili nel tempo."""
-    rec = Rec()
-
-    def n(serie, val, lento=False, t=None):
-        rec.agg_num(serie, t or ts, val, lento)
-
-    def s(serie, val):
-        if val is not None and val != "":
-            rec.stati[serie] = str(val).lower() if isinstance(val, bool) else str(val)
-
-    n("acs.temperatura", _v(status, "main", "temperatureMeasurement", "temperature"))
-    n("acs.setpoint", _v(status, "main", "thermostatCoolingSetpoint", "coolingSetpoint"), lento=True)
-    n("risc.acqua", _v(status, "INDOOR", "temperatureMeasurement", "temperature"))
-    n("risc.setpoint", _v(status, "INDOOR", "thermostatCoolingSetpoint", "coolingSetpoint"), lento=True)
-
-    pc = _v(status, "main", "powerConsumptionReport", "powerConsumption")
-    if isinstance(pc, dict):
-        fine = iso_a_epoch(pc.get("end")) or ts
-        inizio = iso_a_epoch(pc.get("start"))
-        kw = _num(pc.get("power"))
-        if kw is not None:
-            n("pot.watt", kw * 1000, t=fine)  # 'power' e' in kW
-        n("en.totale_wh", pc.get("energy"), t=fine)
-        n("en.delta_wh", pc.get("deltaEnergy"), t=fine)
-        if inizio:
-            n("en.finestra_s", fine - inizio, t=fine)
-
-    s("pdc.acceso", _v(status, "main", "switch", "switch"))
-    s("risc.acceso", _v(status, "INDOOR", "switch", "switch"))
-    s("pdc.modo", _v(status, "main", "airConditionerMode", "airConditionerMode"))
-    s("risc.modo", _v(status, "INDOOR", "airConditionerMode", "airConditionerMode"))
-    s("pdc.valvola", _v(status, "main", "samsungce.ehsDiverterValve", "position"))
-    s("pdc.sbrinamento", _v(status, "INDOOR", "samsungce.ehsDefrostMode", "status"))
-    s("pdc.resistenza", _v(status, "main", "samsungce.ehsBoosterHeater", "status"))
-    s("pdc.riferimento_temp", _v(status, "INDOOR", "samsungce.ehsTemperatureReference", "temperatureReference"))
-
-    # identita' e versioni (pagina Dispositivi): cambiano di rado, la tabella "stati" ne tiene lo storico
-    def ocf(k):
-        return _v(status, "main", "ocf", k)
-
-    def ident(k):
-        return _v(status, "main", "samsungce.deviceIdentification", k)
-    s("info.pdc.firmware", ocf("mnfv"))
-    s("info.pdc.modello", ocf("mnmo"))
-    s("info.pdc.nome", ocf("n"))
-    s("info.pdc.id_ocf", ocf("di"))
-    s("info.pdc.vid", ocf("vid"))
-    s("info.pdc.piattaforma", " ".join(x for x in (ocf("mnos"), ocf("mnpv")) if x))
-    s("info.pdc.binary", ident("binaryId"))
-    s("info.pdc.descrizione", ident("description"))
-    s("info.pdc.anno", ident("releaseYear"))
-    s("info.pdc.seriale", ident("serialNumber"))
-    s("info.pdc.driver", _v(status, "main", "samsungce.driverVersion", "versionNumber"))
-    versioni = _v(status, "main", "samsungce.softwareVersion", "versions")
-    if isinstance(versioni, list) and versioni:
-        s("info.pdc.versioni", json.dumps([[x.get("swType"), x.get("versionNumber"), x.get("description")]
-                                           for x in versioni if isinstance(x, dict)], ensure_ascii=False))
-    s("info.pdc.aggiornamento", _v(status, "main", "samsungce.softwareUpdate", "newVersionAvailable"))
-
-    fsv = _v(status, "main", "samsungce.ehsFsvSettings", "fsvSettings")
-    if isinstance(fsv, list):
-        for f in fsv:
-            if isinstance(f, dict) and f.get("id") is not None and f.get("value") is not None:
-                s(f"fsv.{f['id']}", f["value"])
-
-    for tipo in ("outdoor", "indoor"):
-        campioni = _v(status, "main", "samsungce.ehsCycleData", tipo)
-        for cmp_ in campioni if isinstance(campioni, list) else []:
-            t = iso_a_epoch(cmp_.get("timestamp")) if isinstance(cmp_, dict) else None
-            hx = cmp_.get("data") if isinstance(cmp_, dict) else None
-            if not t or not hx:
-                continue
-            rec.ciclo.append((tipo, t, hx))
-            _, valori, problema = decodifica_ciclo(tipo, hx, mappa)
-            if problema:
-                rec.problemi.append(problema)
-            for nome, v in valori.items():
-                rec.num.append((f"ciclo.{nome}", t, v, False))
-    return rec
 
 
 def estrai_netatmo(js, room_id, ts):
@@ -978,7 +756,7 @@ def estrai_netatmo_casa(js):
 # RACCOLTA DATI (un thread per servizio: se uno si rompe l'altro continua)
 # ==========================================================================
 
-NOMI = {"st": "SmartThings", "nt": "Netatmo"}
+NOMI = {"nt": "Netatmo"}     # le fonti della pompa aggiungono il loro
 SOGLIA_ERRORI = {"auth": 1, "pagamento": 1}  # gli altri errori: 3 di fila prima di segnalare
 
 
@@ -990,6 +768,14 @@ class Raccoglitore(threading.Thread):
         self.sveglia = threading.Event()  # "rileggi subito" (dopo un comando)
         self.errori = 0
         self.stato = {"ultimo_ok": None, "ultimo_errore": None, "messaggio": None}
+        self.conto = {"dal": time.time(), "ok": 0, "errori": 0, "cambiati": 0}     # per il riassunto orario nel registro
+
+    def _riassunto(self):
+        """Una riga all'ora nel registro: basta a vedere se una fonte legge poco, fallisce spesso o ha smesso di cambiare."""
+        c = self.conto
+        if time.time() - c["dal"] >= 3600:
+            log.info("%s: nell'ultima ora %d letture riuscite, %d fallite, %d valori cambiati", NOMI[self.sigla], c["ok"], c["errori"], c["cambiati"])
+            self.conto = {"dal": time.time(), "ok": 0, "errori": 0, "cambiati": 0}
 
     def intervallo(self):
         raise NotImplementedError
@@ -1002,7 +788,11 @@ class Raccoglitore(threading.Thread):
         ev, s = self.app.eventi, self.sigla
         try:
             cambiati = self.passo()
+            if self.stato["messaggio"]:
+                log.info("%s: di nuovo regolare", NOMI[s])
             self.errori = 0
+            self.conto["ok"] += 1
+            self.conto["cambiati"] += len(cambiati or ())
             self.stato.update(ultimo_ok=int(time.time()), messaggio=None)
             ev.chiudi_prefisso(f"{s}_conn_")
             ev.chiudi(f"{s}_config")
@@ -1040,193 +830,13 @@ class Raccoglitore(threading.Thread):
                 log.exception("errore grave in %s (il database e' scrivibile?); riprovo tra poco", NOMI[self.sigla])
                 self.stato.update(ultimo_errore=int(time.time()), messaggio="Errore grave: controlla spazio su disco e registro")
                 attesa = 120
+            if self.stato["messaggio"]:
+                self.conto["errori"] += 1
+            self._riassunto()
             fine = time.time() + attesa
             while not self.fermo.is_set() and not self.sveglia.is_set() and time.time() < fine:
                 self.fermo.wait(1)
             self.sveglia.clear()
-
-
-class ServizioST(Raccoglitore):
-    def __init__(self, app):
-        super().__init__(app, "st")
-        self.ult_info = 0          # ultima lettura dei dati di info del dispositivo
-        self.passi = 0
-        self.offline = 0
-        # stato del "refresh" (vedi _refresh): lo legge la Dashboard
-        self.refresh_info = {"stato": "spento", "inviati": 0, "ultimo": None, "messaggio": None, "bloccato_fino": 0}
-
-    def intervallo(self):
-        # SmartThings concede circa 12 richieste/minuto: sotto i 20 secondi non scendiamo
-        return max(20, int(self.app.cfg.leggi()["generale"]["intervallo_pdc_secondi"]))
-
-    def _get(self, path):
-        for tentativo in (1, 2):
-            token = self.app.token_st.get()
-            code, js = http_json("GET", ST_API + path,
-                                 {"Authorization": "Bearer " + token, "Accept": "application/json"})
-            if code == 401 and tentativo == 1 and not self.app.token_st.usa_pat():
-                self.app.token_st.invalida()
-                continue
-            if code >= 400:
-                raise classifica("SmartThings", code, js)
-            return js
-
-    def _trova_device(self):
-        items = self._get("/devices").get("items", [])
-        ehs = [d for d in items if any(
-            c.get("id", "").startswith("samsungce.ehs")
-            for comp in d.get("components", []) for c in comp.get("capabilities", []))]
-        if len(ehs) != 1:
-            elenco = ", ".join(f"{d.get('label') or d.get('name')} ({d['deviceId']})" for d in items)
-            raise ErroreConfig("SmartThings: non riesco a capire quale sia la PdC. Scrivi il device_id in "
-                               "config.json (smartthings -> device_id). Dispositivi: " + elenco)
-        dev = ehs[0]["deviceId"]
-        self.app.cfg.aggiorna(lambda raw: raw.setdefault("smartthings", {}).update(device_id=dev))
-        log.info("PdC trovata e salvata in config.json")
-        return dev
-
-    def passo(self):
-        cfg = self.app.cfg.leggi()
-        dev = cfg["smartthings"]["device_id"] or self._trova_device()
-        status = self._get(f"/devices/{dev}/status")
-        ts = int(time.time())
-        rec = estrai_st(status, cfg["mappa_ciclo"], ts)
-        cambiati = self.app.db.salva(rec, ts)
-        self._misura_ritardo(rec, ts)
-        if rec.problemi:
-            self.app.eventi.apri("st_ciclo_formato", "Formato dei dati ciclo non riconosciuto "
-                                 f"({rec.problemi[0]}): forse un aggiornamento della PdC. Fammi vedere "
-                                 "diagnostica.json.", "avviso")
-        elif rec.ciclo:
-            self.app.eventi.chiudi("st_ciclo_formato")
-        if self.passi % 5 == 0:
-            self._salute(dev, ts)
-        if time.time() - self.ult_info > 3600:
-            self.ult_info = time.time()
-            self._info_dispositivo(dev, ts)
-        self.passi += 1
-        self._controlla_pat()
-        try:
-            self._refresh(dev, ts)
-        except Exception:   # e' un extra: non deve mai rovinare la lettura normale
-            log.exception("refresh: errore inatteso (ignorato)")
-        return cambiati
-
-    def _pdc_lavora(self, ts):
-        """La pompa sta lavorando (o sta per partire / appena finito)? Si guarda solo cio' che e' gia' nel database:
-        compressore in marcia in un campione recente, Smarther che chiede calore, acqua dell'impianto che si muove."""
-        with closing(self.app.db._c()) as c:
-            def ultimo(serie, da):
-                r = c.execute("SELECT valore FROM misure WHERE serie=? AND ts>=? ORDER BY ts DESC LIMIT 1", (serie, da)).fetchone()
-                return r[0] if r else None
-            hz = ultimo("ciclo.freq_compressore", ts - 900)
-            if hz is not None and hz > 0:
-                return True
-            if ultimo("casa.richiesta_calore", ts - 300) == 1.0:
-                return True
-            acqua = [v for (v,) in c.execute("SELECT valore FROM misure WHERE serie='risc.acqua' AND ts>=?", (ts - 420,))]
-        return len(acqua) >= 3 and max(acqua) - min(acqua) >= 1.5
-
-    def _refresh(self, dev, ts):
-        """Se attivato in config.json (smartthings.refresh), mentre la pompa lavora manda ogni N secondi il comando 'refresh':
-        la pdc consegna subito i campioni del ciclo che ha (dalle prove: 4 volte su 7 entro 10 secondi, a volte freschi, a volte
-        arretrati). Subito dopo si rilegge. Se il token non ha il permesso di comando, o SmartThings protesta, si smette per un po'."""
-        info = self.refresh_info
-        cfg = (self.app.cfg.leggi()["smartthings"].get("refresh")) or {}
-        if not cfg.get("attivo"):
-            info.update(stato="spento", messaggio=None)
-            return
-        if info["bloccato_fino"] > ts:
-            return
-        ogni = max(30, int(cfg.get("ogni_secondi") or 60))
-        if info["ultimo"] and ts - info["ultimo"] < ogni - 5:
-            return
-        if not self._pdc_lavora(ts):
-            info.update(stato="a riposo", messaggio=None)
-            return
-        corpo = json.dumps({"commands": [{"component": "main", "capability": "refresh", "command": "refresh"}]}).encode()
-        try:
-            token = self.app.token_st.get()
-            code, js = http_json("POST", f"{ST_API}/devices/{dev}/commands",
-                                 {"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                                  "Accept": "application/json"}, corpo)
-        except Exception as e:
-            info.update(stato="errore", messaggio=str(e)[:120], bloccato_fino=ts + 300)
-            return
-        if code == 401 and not self.app.token_st.usa_pat():
-            self.app.token_st.invalida()
-            info.update(stato="errore", bloccato_fino=ts + 120, messaggio="token SmartThings da rinnovare, riprovo")
-        elif code in (401, 403):
-            info.update(stato="permesso", bloccato_fino=ts + 3600,
-                        messaggio="il token SmartThings non ha il permesso di comando (x:devices:*)")
-            log.warning("refresh: %s; riprovo tra un'ora", info["messaggio"])
-        elif code == 429:
-            info.update(stato="errore", bloccato_fino=ts + 300, messaggio="troppe richieste a SmartThings")
-        elif code >= 400:
-            info.update(stato="errore", bloccato_fino=ts + 300, messaggio=f"SmartThings ha risposto {code}")
-        else:
-            info.update(stato="attivo", ultimo=ts, messaggio=None, inviati=info["inviati"] + 1)
-            t = threading.Timer(12, self.sveglia.set)   # i dati arrivano in ~10 secondi: rileggi subito dopo
-            t.daemon = True
-            t.start()
-
-    def _misura_ritardo(self, rec, ts):
-        """Diagnostica: quanto e' vecchio il campione del ciclo quando ARRIVA (serie diag.ritardo_ciclo, in secondi)."""
-        try:
-            if not rec.ciclo:
-                return
-            camp = max(t for _, t, _ in rec.ciclo)
-            ultimo = float(self.app.db.meta_get("ciclo_ultimo_ts", 0) or 0)
-            if camp > ultimo:
-                r = Rec()
-                r.num.append(("diag.ritardo_ciclo", ts, float(max(0, ts - camp)), False))
-                self.app.db.salva(r, ts)
-                self.app.db.meta_set("ciclo_ultimo_ts", int(camp))
-        except Exception:
-            log.exception("misura del ritardo non riuscita")
-
-    def _info_dispositivo(self, dev, ts):
-        """Dati di registrazione della pompa su SmartThings (non stanno nello 'status'). Sono accessori: se falliscono
-        non e' un problema."""
-        try:
-            d = self._get(f"/devices/{dev}")
-        except ErroreAPI:
-            return
-        rec = Rec()
-        reg = iso_a_epoch(d.get("createTime")) if isinstance(d, dict) else None
-        if reg:
-            rec.stati["info.pdc.registrata"] = str(reg)
-        if isinstance(d, dict) and d.get("deviceTypeName"):
-            rec.stati["info.pdc.tipo"] = str(d["deviceTypeName"])
-        if rec.stati:
-            self.app.db.salva(rec, ts)
-
-    def _salute(self, dev, ts):
-        try:
-            stato = str(self._get(f"/devices/{dev}/health").get("state", "")).upper()
-        except ErroreAPI:
-            return  # se e' un problema vero lo vede gia' la lettura principale
-        rec = Rec()
-        rec.stati["pdc.salute"] = stato.lower()
-        self.app.db.salva(rec, ts)
-        self.offline = 0 if stato == "ONLINE" else self.offline + 1
-        if self.offline >= 2:
-            self.app.eventi.apri("st_pdc_offline", "SmartThings non raggiunge la pompa di calore "
-                                 "(Wi-Fi, router o modulo di comunicazione).", "errore")
-        elif self.offline == 0:
-            self.app.eventi.chiudi("st_pdc_offline")
-
-    def _controlla_pat(self):
-        if not self.app.token_st.usa_pat():
-            self.app.eventi.chiudi("st_pat")
-            return
-        eta = self.app.token_st.eta_pat_ore()
-        if eta is not None and eta > 22:
-            self.app.eventi.apri("st_pat", "Il token personale SmartThings ha oltre 22 ore (dura 24): sta per "
-                                 "scadere. Generane uno nuovo su account.smartthings.com/tokens e incollalo in "
-                                 "config.json.", "avviso")
-        else:
-            self.app.eventi.chiudi("st_pat")
 
 
 WH_LETTURA_REALE = 15 * 60     # con i webhook attivi lo Smarther si legge "davvero" solo ogni 15 minuti
@@ -1604,9 +1214,26 @@ class App:
         self.diffusione = Diffusione()  # tempo reale verso le pagine aperte (definita nella parte web)
         self.eventi = Eventi(self.db)
         self.bus = []  # funzioni f(serie_cambiate): il tempo reale del pezzo 2 si aggancia qui
-        self.token_st = TokenST(self.cfg, self.db)
         self.token_nt = TokenNT(self.cfg)
-        self.servizi = [] if demo else [ServizioST(self), ServizioNT(self)]
+        self.fonte_id = c["generale"]["fonte"]
+        if self.fonte_id not in FONTI:
+            log.warning("fonte dei dati «%s» sconosciuta: uso %s", self.fonte_id, fonte_predefinita())
+            self.fonte_id = fonte_predefinita()
+        self.fonte = FONTI[self.fonte_id]
+        if "prepara" in self.fonte:
+            self.fonte["prepara"](self)
+        lettore = self.fonte.get("lettore")
+        self.servizi = [] if demo else ([lettore(self)] if lettore else []) + [ServizioNT(self)]
+        if not demo:
+            self._annota_fonte()
+
+    def _annota_fonte(self):
+        """Tiene la storia dei cambi di fonte (dice da dove arrivano i dati di ogni periodo) e chiude gli avvisi rimasti
+        aperti dalle fonti spente."""
+        self.db.annota_fonte(self.fonte_id)
+        for nome, f in FONTI.items():
+            if nome != self.fonte_id and "sigla" in f:
+                self.eventi.chiudi_prefisso(f["sigla"] + "_")
 
     def notifica(self, cambiati):
         """Avvisa chi ascolta i dati nuovi (tempo reale delle pagine, ecc.): l'errore di uno non ferma gli altri."""
@@ -1619,7 +1246,11 @@ class App:
     def intervallo_pdc(self):
         if self.demo:
             return 300
-        return max(20, int(self.cfg.leggi()["generale"]["intervallo_pdc_secondi"]))
+        tempi = self.fonte["tempi"]
+        v = self.cfg.leggi()
+        for k in tempi.get("intervallo_config", []):
+            v = v[k]
+        return max(20, int(v if "intervallo_config" in tempi else tempi["intervallo"]))
 
     def blocca_istanza(self):
         """Una sola copia alla volta: il refresh token e' monouso, due copie lo brucerebbero."""

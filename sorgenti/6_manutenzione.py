@@ -22,7 +22,7 @@ BACKUP_DEFAULT = {
     "bucket": "",
     "rclone_config": "",
 }
-SERIE_CUMULATIVE = ("en.totale_wh",)     # contatori che crescono: si tiene l'ultimo valore, non la media
+SERIE_CUMULATIVE = ("en.totale_wh", "en.calore_wh")     # contatori che crescono: si tiene l'ultimo valore, non la media
 
 
 def compatta_storico(db, giorni, minuti, ora=None, elimina_blob=True, blocco_giorni=5, progresso=None):
@@ -82,7 +82,7 @@ def _rclone(c, *argomenti):
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise ErroreBackup(f"rclone non eseguito ({e})")
+        raise ErroreBackup(f"rclone non eseguito ({e})") from e
     if r.returncode:
         righe = [x for x in r.stderr.splitlines() if x.strip()]
         errore = next((x for x in righe if "ERROR" in x or "Error" in x), righe[-1] if righe else f"codice {r.returncode}")
@@ -362,7 +362,7 @@ def cmd_ripristina(app, leggi=input):
             os.replace(tmp, dbp)
             print(f"Fatto: il database e' tornato a {scelta_f.name}.")
             if cfg_c:
-                print("\nNella copia c'e' anche config.json. ATTENZIONE: i token rinnovabili (Netatmo, SmartThings OAuth) in una copia vecchia "
+                print("\nNella copia c'e' anche config.json. ATTENZIONE: i token rinnovabili (Netatmo e quelli della fonte dei dati) in una copia vecchia "
                       "possono essere scaduti o gia' usati, e il pannello poi non si collega piu'.")
                 if leggi("Rimetto anche config.json? (s/N): ").strip().lower() in ("s", "si", "y", "yes"):
                     shutil.copy2(app.cfg.path, cart / f"prima-del-ripristino-{stamp}-config.json")
