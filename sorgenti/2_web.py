@@ -7,7 +7,6 @@
 import bisect
 import collections
 import gzip
-import queue
 import struct
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2083,7 +2082,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         for k in ("el", "calore", "el_cop"):
             for m in tot[k]:
                 tot[k][m] += g[k].get(m, 0.0)
-    el_c =tot["el_cop"]["casa"] + tot["el_cop"]["acs"]
+    el_c = tot["el_cop"]["casa"] + tot["el_cop"]["acs"]
     cal_c = tot["calore"]["casa"] + tot["calore"]["acs"]
     # cicli: un "ciclo" e' un tratto continuo in un modo
     cicli = {}
@@ -2093,13 +2092,12 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         cicli[m] = {"n": len(durate), "media_min": _media(durate),
                     "brevi": sum(1 for d in durate if d < 10), "max_min": round(max(durate), 1) if durate else None}
     sbr = elenco_sbrinamenti(db, da, a, ora)
-    sbrinamenti = sbr["n"]
     curva_cop = {}
     for m in ("casa", "acs"):
         curva_cop[m] = [{"da": b, "a": b + 2, "cop": round(d[0] / d[1], 2), "ore": round(d[2] * ore_h, 1)}
                         for b, d in sorted(bins[m].items()) if d[2] * passo >= 1800 and d[1] > 0]     # almeno mezz'ora di dati
     return {
-        "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbrinamenti, "sbr": sbr, "cop_dt_min": COP_DT_MIN,
+        "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbr["n"], "sbr": sbr, "cop_dt_min": COP_DT_MIN,
         "calore": "stimato" if not celle_calore["misurato"] else "in parte" if celle_calore["stimato"] else "misurato",
         "tot": {"el_casa": round(tot["el"]["casa"], 1), "el_acs": round(tot["el"]["acs"], 1),
                 "el_riposo": round(tot["el"]["riposo"], 1),
@@ -2199,7 +2197,7 @@ def csv_esporta(app, q):
             for serie, ts, val in c.execute("SELECT serie, ts, valore FROM misure WHERE ts BETWEEN ? AND ? "
                                             "ORDER BY serie, ts", (da, ora)):
                 w.writerow([serie, time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), num_it(float(val))])
-        nome = f"pdc-misure-{time.strftime('%Y%m%d', lt)}.csv"
+        nome = f"pdc-misure-{time.strftime('%d-%m-%Y', lt)}.csv"
     else:
         giorni = q_int(q, "giorni", 28, 1, 90)
         da = oggi0 - (giorni - 1) * 86400
@@ -2217,7 +2215,7 @@ def csv_esporta(app, q):
             if prezzo > 0:
                 riga.append(num_it(round((g["el_casa"] + g["el_acs"] + g["el_riposo"]) * prezzo, 2)))
             w.writerow(riga)
-        nome = f"pdc-giorni-{time.strftime('%Y%m%d', lt)}.csv"
+        nome = f"pdc-giorni-{time.strftime('%d-%m-%Y', lt)}.csv"
     return ("\ufeff" + out.getvalue()).encode("utf-8"), nome
 
 

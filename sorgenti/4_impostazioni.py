@@ -248,7 +248,8 @@ def stato_collegamenti(app, ora):
     return {
         "versione": VERSIONE, "python": sys.version.split()[0], "demo": app.demo,
         "avviato": int(AVVIO), "porta": cfg["generale"]["porta"], "cartella": str(app.base),
-        "fonte": {"nome": app.fonte["nome"], **sv(app.fonte.get("sigla")), "accesso": info_accesso(app)} if "lettore" in app.fonte else None,
+        "fonte": {"nome": app.fonte["nome"], **sv(app.fonte.get("sigla")), "accesso": info_accesso(app), "lettura": app.fonte.get("etichetta_lettura"),
+                  "righe": app.fonte["righe_stato"](app) if "righe_stato" in app.fonte else []} if "lettore" in app.fonte else None,
         "fonte_dal": {"nome": app.fonte["nome"], "ts": app.db.cambio_fonte()} if app.db.cambio_fonte() else None,
         "netatmo": {**sv("nt"), "token_scade": int(float(nt.get("expires_at") or 0)) or None,
                     "configurato": bool(nt.get("client_id") and nt.get("refresh_token"))},

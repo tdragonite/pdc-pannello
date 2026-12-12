@@ -94,7 +94,7 @@ Tutti i file stanno nella cartella `diagnostica` accanto allo script.
 | `dump_smartthings_status.json` e `dump_smartthings_device.json` | per capire cosa espone la pompa |
 | `dump_netatmo_homesdata.json` e `dump_netatmo_homestatus_1.json` | per lo Smarther |
 | `diagnostica.json` (lo crea il pannello con `python pdc_pannello.py esporta-diagnostica`) | per problemi sui dati o sull'indicatore |
-| `analisi_AAAAMMGG_HHMM.json` | per far analizzare le impostazioni e i cicli (`analisi`, capitolo 8) |
+| `analisi_GG-MM-AAAA_HHMM.json` | per far analizzare le impostazioni e i cicli (`analisi`, capitolo 8) |
 | `dump_smartthings_capacita.json` · `dump_smartthings_osserva.json` | dopo `st-capacita` / `st-osserva` (capitolo 9) |
 | `rip_diag.json` · `sbrinamenti.json` | con `--salva`, per la ripartenza prevista / gli sbrinamenti |
 | `meteo_prova.json` | dopo `meteo-prova` |
@@ -161,10 +161,12 @@ python pdc_strumenti.py analisi --giorni 14          meno storico (file piu' pic
 python pdc_strumenti.py analisi --grezzi 3           3 giorni di misure non mediate
 python pdc_strumenti.py analisi --ciclo 0            senza i campioni grezzi del ciclo (file piu' piccolo)
 python pdc_strumenti.py analisi --uscita /tmp/dati.json   scrive il file dove dici tu invece che in diagnostica (lo usa il plugin «analisi»)
-python pdc_strumenti.py analisi --ricircolo-off "13:30-17:00,21:30-08:00" --ricircolo-dal "2026-11-05 14:30"   fasce a ricircolo spento e da quando valgono (all'avvio le stampa)
+python pdc_strumenti.py analisi --ricircolo-off "13:00-17:00,22:00-07:00" --ricircolo-dal "01-01-2027 00:00"   fasce a ricircolo spento e da quando valgono
 ```
 
-Crea `diagnostica/analisi_AAAAMMGG_HHMM.json`. Dentro: impostazioni (FSV, dispositivi), qualita' dei dati e buchi, riepilogo per giorno (con l'acqua nell'aria in g/m³ di casa e, se c'è la stazione meteo, di fuori), giornata tipica per ora, ogni ciclo dello Smarther (durata, quanto la casa sale oltre il target, isteresi vera), ogni avvio del compressore, profilo della PdC per temperatura esterna, curva climatica contro mandata misurata, efficienza, bollitore, sbrinamenti, ripartenza prevista, cambi di stato, allarmi, e tutte le serie mediate nel tempo (5 minuti gli ultimi 14 giorni, 30 minuti prima), più i byte grezzi del ciclo del compressore degli ultimi 7 giorni (`--ciclo`), che servono a cercare valori non ancora decodificati.
+Il raffreddamento dell'acqua calda viene calcolato solo se sai quando il ricircolo è spento: scrivilo in `config.json` → `bollitore` (`ricircolo_spento` e `ricircolo_dal`), oppure passalo con le due opzioni qui sopra.
+
+Crea `diagnostica/analisi_GG-MM-AAAA_HHMM.json`. Dentro: impostazioni (FSV, dispositivi), qualita' dei dati e buchi, riepilogo per giorno (con l'acqua nell'aria in g/m³ di casa e, se c'è la stazione meteo, di fuori), giornata tipica per ora, ogni ciclo dello Smarther (durata, quanto la casa sale oltre il target, isteresi vera), ogni avvio del compressore, profilo della PdC per temperatura esterna, curva climatica contro mandata misurata, efficienza, bollitore, sbrinamenti, ripartenza prevista, cambi di stato, allarmi, e tutte le serie mediate nel tempo (5 minuti gli ultimi 14 giorni, 30 minuti prima), più i byte grezzi del ciclo del compressore degli ultimi 7 giorni (`--ciclo`), che servono a cercare valori non ancora decodificati.
 
 Gli stessi dati, senza esportare il file a mano, li dà anche il plugin `analisi` (non da internet, con token: vedi plugin.md).
 

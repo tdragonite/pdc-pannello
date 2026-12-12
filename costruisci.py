@@ -27,6 +27,10 @@ for i, p in enumerate(sorted(S.glob("[0-9]_*.py"))):
             codice = d / "fonte.py"
             if codice.exists():
                 out += codice.read_text(encoding="utf-8")
+strumenti = (S / "strumenti.py").read_text(encoding="utf-8").replace(     # pdc_strumenti.py: parte comune + quelli delle fonti
+    "#@@FONTI@@\n", "".join(p.read_text(encoding="utf-8") for p in sorted((S / "fonti").glob("*/strumenti.py"))))
+(AQUI / "pdc_strumenti.py").write_text(strumenti, encoding="utf-8")
+py_compile.compile(str(AQUI / "pdc_strumenti.py"), doraise=True)
 dest = AQUI / "pdc_pannello.py"
 dest.write_text(out, encoding="utf-8")
 py_compile.compile(str(dest), doraise=True)

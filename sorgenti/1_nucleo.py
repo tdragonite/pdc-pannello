@@ -24,10 +24,11 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.28.0"
+VERSIONE = "0.29.0"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
+import atexit
 import base64
 import copy
 import hashlib
@@ -39,6 +40,7 @@ import logging.handlers
 import lzma
 import math
 import os
+import queue
 import re
 import secrets
 import socket
@@ -193,8 +195,10 @@ TEMPLATE = {
         "sessione_giorni": 30,
     },
     "bollitore": {
-        "_nota": "Litri del bollitore dell'acqua calda: servono solo a stimare in watt la perdita di calore (pagina Efficienza).",
+        "_nota": "Litri del bollitore dell'acqua calda: servono a stimare in watt la perdita di calore (pagina Efficienza). Per il comando 'analisi', facoltativi: 'ricircolo_spento' = fasce orarie a ricircolo spento (es. '13:00-17:00,22:00-07:00') e 'ricircolo_dal' = da quando valgono ('GG-MM-AAAA HH:MM').",
         "litri": 300,
+        "ricircolo_spento": "",
+        "ricircolo_dal": "",
     },
     "umidita": {
         "_nota": "Umidita' in casa (dallo Smarther). Sopra 'giallo' compare il giallo in Dashboard e parte l'avviso Telegram 'Umidita' alta'; "
@@ -475,20 +479,23 @@ class DB:
                 self._upsert_ultimo(c, serie, ts, val, None)
                 cambiati.append(serie)
             for serie, txt in rec.stati.items():
-                r = c.execute("SELECT txt FROM ultimo WHERE serie=?", (serie,)).fetchone()
+                r = c.execute("SELECT txt, ts FROM ultimo WHERE serie=?", (serie,)).fetchone()
+                if r and r[1] > ts_lettura:      # lettura arretrata: conta lo stato che c'era allora, non quello di adesso
+                    r = c.execute("SELECT valore FROM stati WHERE serie=? AND ts<=? ORDER BY ts DESC LIMIT 1", (serie, ts_lettura)).fetchone()
                 if r is None or r[0] != txt:
                     c.execute("INSERT OR REPLACE INTO stati VALUES(?,?,?)", (serie, ts_lettura, txt))
                     cambiati.append(serie)
                 c.execute("INSERT INTO ultimo(serie,ts,num,txt) VALUES(?,?,NULL,?) "
-                          "ON CONFLICT(serie) DO UPDATE SET ts=excluded.ts, txt=excluded.txt",
+                          "ON CONFLICT(serie) DO UPDATE SET ts=excluded.ts, txt=excluded.txt WHERE excluded.ts >= ultimo.ts",
                           (serie, ts_lettura, txt))
         return cambiati
 
     def ultimi(self):
         dal = self.cambio_fonte()
+        fissi = {s for f in FONTI.values() for s in f.get("dispositivi", {}).get("fissi", [])}    # dati della macchina: non invecchiano
         with closing(self._c()) as c:
             righe = c.execute("SELECT serie, ts, num, txt FROM ultimo ORDER BY serie").fetchall()
-        return [r for r in righe if r[1] >= dal or not r[0].startswith(SERIE_POMPA)]
+        return [r for r in righe if r[1] >= dal or r[0] in fissi or not r[0].startswith(SERIE_POMPA)]
 
     def storia_fonte(self):
         """[[istante, fonte]]. Cambia solo all'avvio (annota_fonte), quindi si legge una volta."""
@@ -805,8 +812,9 @@ class Raccoglitore(threading.Thread):
             return 60
         except ErroreAPI as e:
             self.errori += 1
+            if e.messaggio != self.stato["messaggio"]:      # lo stesso guasto non riempie il registro a ogni tentativo
+                log.warning("%s: %s", NOMI[s], e.messaggio)
             self.stato.update(ultimo_errore=int(time.time()), messaggio=e.messaggio)
-            log.warning("%s: %s", NOMI[s], e.messaggio)
             if self.errori >= SOGLIA_ERRORI.get(e.tipo, 3):
                 ev.apri(f"{s}_conn_{e.tipo}", e.messaggio, "errore")
             base = self.intervallo()
@@ -1136,9 +1144,7 @@ class ServizioNT(Raccoglitore):
                     ordine = self._ordine(seq, inizio, self.setp_chiave) if (seq is not None or inizio is not None) else "nuovo"
                     if ordine != "vecchio":
                         nuovo_sp = _num(r.get("therm_setpoint_temperature"))
-                        if ordine in ("uguale", "conflitto") and nuovo_sp is not None and num.get("casa.setpoint") not in (None, nuovo_sp):
-                            ambiguo = True
-                        elif ordine == "conflitto":
+                        if ordine == "conflitto" or (ordine == "uguale" and nuovo_sp is not None and num.get("casa.setpoint") not in (None, nuovo_sp)):
                             ambiguo = True
                         cambia("casa.setpoint", nuovo_sp)
                         modo = r.get("therm_setpoint_mode")

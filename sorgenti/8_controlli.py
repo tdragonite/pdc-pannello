@@ -291,7 +291,7 @@ def api_fsv(app, corpo, gestore):
 # --------------------------------------------------------------------------
 
 
-def valida_regolazione(app, cosa, valore, ult):
+def valida_regolazione(cosa, valore, ult):
     """-> (valore pulito, errore)"""
     d = REGOLAZIONI.get(cosa)
     if not d:
@@ -328,7 +328,7 @@ def _registra_reg_rifiutata(app, cosa, prima, dopo, ip, motivo):
 def modifica_regolazione(app, cosa, valore, ip):
     """Cambia UNA regolazione: -> {'ok': bool, 'errore'?}. Come per gli FSV, il valore va riletto dalla pompa."""
     ult = app.db.ultimi_dict()
-    v, err = valida_regolazione(app, cosa, valore, ult)
+    v, err = valida_regolazione(cosa, valore, ult)
     if err:
         return {"ok": False, "errore": err}
     d = REGOLAZIONI[cosa]

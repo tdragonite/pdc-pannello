@@ -24,10 +24,11 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.28.0"
+VERSIONE = "0.29.0"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
+import atexit
 import base64
 import copy
 import hashlib
@@ -39,6 +40,7 @@ import logging.handlers
 import lzma
 import math
 import os
+import queue
 import re
 import secrets
 import socket
@@ -193,8 +195,10 @@ TEMPLATE = {
         "sessione_giorni": 30,
     },
     "bollitore": {
-        "_nota": "Litri del bollitore dell'acqua calda: servono solo a stimare in watt la perdita di calore (pagina Efficienza).",
+        "_nota": "Litri del bollitore dell'acqua calda: servono a stimare in watt la perdita di calore (pagina Efficienza). Per il comando 'analisi', facoltativi: 'ricircolo_spento' = fasce orarie a ricircolo spento (es. '13:00-17:00,22:00-07:00') e 'ricircolo_dal' = da quando valgono ('GG-MM-AAAA HH:MM').",
         "litri": 300,
+        "ricircolo_spento": "",
+        "ricircolo_dal": "",
     },
     "umidita": {
         "_nota": "Umidita' in casa (dallo Smarther). Sopra 'giallo' compare il giallo in Dashboard e parte l'avviso Telegram 'Umidita' alta'; "
@@ -475,20 +479,23 @@ class DB:
                 self._upsert_ultimo(c, serie, ts, val, None)
                 cambiati.append(serie)
             for serie, txt in rec.stati.items():
-                r = c.execute("SELECT txt FROM ultimo WHERE serie=?", (serie,)).fetchone()
+                r = c.execute("SELECT txt, ts FROM ultimo WHERE serie=?", (serie,)).fetchone()
+                if r and r[1] > ts_lettura:      # lettura arretrata: conta lo stato che c'era allora, non quello di adesso
+                    r = c.execute("SELECT valore FROM stati WHERE serie=? AND ts<=? ORDER BY ts DESC LIMIT 1", (serie, ts_lettura)).fetchone()
                 if r is None or r[0] != txt:
                     c.execute("INSERT OR REPLACE INTO stati VALUES(?,?,?)", (serie, ts_lettura, txt))
                     cambiati.append(serie)
                 c.execute("INSERT INTO ultimo(serie,ts,num,txt) VALUES(?,?,NULL,?) "
-                          "ON CONFLICT(serie) DO UPDATE SET ts=excluded.ts, txt=excluded.txt",
+                          "ON CONFLICT(serie) DO UPDATE SET ts=excluded.ts, txt=excluded.txt WHERE excluded.ts >= ultimo.ts",
                           (serie, ts_lettura, txt))
         return cambiati
 
     def ultimi(self):
         dal = self.cambio_fonte()
+        fissi = {s for f in FONTI.values() for s in f.get("dispositivi", {}).get("fissi", [])}    # dati della macchina: non invecchiano
         with closing(self._c()) as c:
             righe = c.execute("SELECT serie, ts, num, txt FROM ultimo ORDER BY serie").fetchall()
-        return [r for r in righe if r[1] >= dal or not r[0].startswith(SERIE_POMPA)]
+        return [r for r in righe if r[1] >= dal or r[0] in fissi or not r[0].startswith(SERIE_POMPA)]
 
     def storia_fonte(self):
         """[[istante, fonte]]. Cambia solo all'avvio (annota_fonte), quindi si legge una volta."""
@@ -805,8 +812,9 @@ class Raccoglitore(threading.Thread):
             return 60
         except ErroreAPI as e:
             self.errori += 1
+            if e.messaggio != self.stato["messaggio"]:      # lo stesso guasto non riempie il registro a ogni tentativo
+                log.warning("%s: %s", NOMI[s], e.messaggio)
             self.stato.update(ultimo_errore=int(time.time()), messaggio=e.messaggio)
-            log.warning("%s: %s", NOMI[s], e.messaggio)
             if self.errori >= SOGLIA_ERRORI.get(e.tipo, 3):
                 ev.apri(f"{s}_conn_{e.tipo}", e.messaggio, "errore")
             base = self.intervallo()
@@ -1136,9 +1144,7 @@ class ServizioNT(Raccoglitore):
                     ordine = self._ordine(seq, inizio, self.setp_chiave) if (seq is not None or inizio is not None) else "nuovo"
                     if ordine != "vecchio":
                         nuovo_sp = _num(r.get("therm_setpoint_temperature"))
-                        if ordine in ("uguale", "conflitto") and nuovo_sp is not None and num.get("casa.setpoint") not in (None, nuovo_sp):
-                            ambiguo = True
-                        elif ordine == "conflitto":
+                        if ordine == "conflitto" or (ordine == "uguale" and nuovo_sp is not None and num.get("casa.setpoint") not in (None, nuovo_sp)):
                             ambiguo = True
                         cambia("casa.setpoint", nuovo_sp)
                         modo = r.get("therm_setpoint_mode")
@@ -1283,6 +1289,7 @@ class App:
 FONTI['esp32'] = {'nome': 'ESP32',
  'ritardata': False,
  'sigla': 'esp',
+ 'etichetta_lettura': 'server MQTT',
  'attese': ['acs.temperatura',
             'risc.acqua',
             'pot.watt',
@@ -1294,10 +1301,443 @@ FONTI['esp32'] = {'nome': 'ESP32',
             'ciclo.esterna',
             'en.calore_wh',
             'risc.mandata_obiettivo'],
- '_nota_tempi': 'Da confermare coi dati veri: il programma ESP manda ogni 10 secondi i valori cambiati. Serie col dato '
-                'vero: en.calore_wh = 0x4427, en.totale_wh = 0x8416, pot.watt = 0x8415, risc.mandata_obiettivo = '
-                '0x427F (da confrontare con 0x4247).',
- 'tempi': {'passo': 60, 'campione': 10, 'buco': 300, 'intervallo': 60}}
+ '_nota_tempi': 'Da confermare coi dati veri.',
+ 'tempi': {'passo': 60, 'campione': 10, 'buco': 300, 'intervallo': 60},
+ '_nota_codici': 'Codice NASA -> serie del pannello (valore = grezzo, con segno a 16 bit se «segno», per «scala»). Da '
+                 "confermare coi dati veri: scale, 0x8416 (o 0x8414) per l'energia, 0x427F (o 0x4247) per la mandata "
+                 'obiettivo.',
+ 'indirizzi': ['00', '10', '20'],
+ 'battito': 'FFFD',
+ 'muto_dopo': 300,
+ 'memoria_minima': 20000,
+ 'argomenti': {'stato': 'pdc/stato', 'dati': 'pdc/dati', 'testi': 'pdc/testi/#'},
+ '_nota_testi': "Codici a struttura: testo della pompa. Formato mai visto: se non e' testo leggibile resta in "
+                'esadecimale.',
+ 'testi': {'0607': 'info.pdc.seriale',
+           '0608': 'info.pdc.micom',
+           '060C': 'info.pdc.eeprom',
+           '061A': 'info.pdc.prodotto',
+           '061F': 'info.pdc.nome_modello'},
+ 'comando': 'mosquitto_sub',
+ 'attesa_avvio': 2,
+ 'codici': {'4237': {'serie': ['acs.temperatura', 'ciclo.acs_ciclo'], 'scala': 0.1, 'segno': True},
+            '4235': {'serie': 'acs.setpoint', 'scala': 0.1, 'segno': True},
+            '4238': {'serie': ['ciclo.mandata', 'risc.acqua'], 'scala': 0.1, 'segno': True},
+            '4247': {'serie': 'risc.setpoint', 'scala': 0.1, 'segno': True},
+            '4205': {'serie': 'ciclo.evap_ingresso', 'scala': 0.1, 'segno': True},
+            '4206': {'serie': 'ciclo.evap_uscita', 'scala': 0.1, 'segno': True},
+            '4236': {'serie': 'ciclo.ritorno', 'scala': 0.1, 'segno': True},
+            '42E9': {'serie': 'ciclo.portata', 'scala': 0.1},
+            '40C4': {'serie': 'ciclo.vel_pompa'},
+            '427F': {'serie': 'risc.mandata_obiettivo', 'scala': 0.1, 'segno': True},
+            '8204': {'serie': 'ciclo.esterna', 'scala': 0.1, 'segno': True},
+            '8238': {'serie': 'ciclo.freq_compressore'},
+            '8237': {'serie': 'ciclo.freq_target'},
+            '820A': {'serie': 'ciclo.scarico', 'scala': 0.1, 'segno': True},
+            '821A': {'serie': 'ciclo.aspirazione', 'scala': 0.1, 'segno': True},
+            '82A0': {'serie': 'ciclo.evaporazione', 'scala': 0.1, 'segno': True},
+            '8415': {'serie': 'pot.watt'},
+            '8416': {'serie': 'en.totale_wh'},
+            '4427': {'serie': 'en.calore_wh'},
+            '4000': {'serie': 'risc.acceso', 'valori': {'0': 'off', '1': 'on'}},
+            '4065': {'serie': 'pdc.acceso', 'valori': {'0': 'off', '1': 'on'}},
+            '402E': {'serie': 'pdc.sbrinamento', 'valori': {'0': 'off', '1': 'on'}},
+            '4087': {'serie': 'pdc.resistenza', 'valori': {'0': 'off', '1': 'on'}},
+            '4067': {'serie': 'pdc.valvola', 'valori': {'0': 'room', '1': 'tank'}},
+            '4001': {'serie': 'risc.modo', 'valori': {'0': 'auto', '1': 'cool', '2': 'dry', '3': 'wind', '4': 'heat'}},
+            '4066': {'serie': 'pdc.modo', 'valori': {'0': 'eco', '1': 'std', '2': 'power', '3': 'force'}},
+            '406F': {'serie': 'pdc.riferimento_temp', 'valori': {'0': 'indoor', '1': 'water'}},
+            '8235': {'serie': 'pdc.errore', 'valori': {}},
+            'FFFF': {'serie': 'diag.esp_avvio'},
+            'FFFE': {'serie': 'diag.esp_memoria'},
+            'FFFD': {'serie': 'diag.esp_bus'},
+            'FFFC': {'serie': 'diag.esp_wifi', 'segno': True},
+            '4093': {'serie': 'fsv.2041'},
+            '4094': {'serie': 'fsv.2081'},
+            '4095': {'serie': 'fsv.2091'},
+            '4096': {'serie': 'fsv.2092'},
+            '4097': {'serie': 'fsv.3011'},
+            '4098': {'serie': 'fsv.3031'},
+            '4099': {'serie': 'fsv.3041'},
+            '409A': {'serie': 'fsv.3042'},
+            '409B': {'serie': 'fsv.3051'},
+            '409C': {'serie': 'fsv.3061'},
+            '409D': {'serie': 'fsv.3071'},
+            '409E': {'serie': 'fsv.4011'},
+            '409F': {'serie': 'fsv.4021'},
+            '40A0': {'serie': 'fsv.4022'},
+            '40A1': {'serie': 'fsv.4023'},
+            '40A2': {'serie': 'fsv.4031'},
+            '40A3': {'serie': 'fsv.4032'},
+            '40A4': {'serie': 'fsv.5041'},
+            '40A5': {'serie': 'fsv.5042'},
+            '40A6': {'serie': 'fsv.5043'},
+            '40A7': {'serie': 'fsv.5051'},
+            '40B4': {'serie': 'fsv.5061'},
+            '40C0': {'serie': 'fsv.4041'},
+            '40C1': {'serie': 'fsv.4044'},
+            '40C2': {'serie': 'fsv.4051'},
+            '40C3': {'serie': 'fsv.4053'},
+            '411A': {'serie': 'fsv.4061'},
+            '411B': {'serie': 'fsv.5081'},
+            '411C': {'serie': 'fsv.5091'},
+            '411D': {'serie': 'fsv.5094'},
+            '4127': {'serie': 'fsv.2093'},
+            '4128': {'serie': 'fsv.5022'},
+            '424A': {'serie': 'fsv.1011', 'scala': 0.1, 'segno': True},
+            '424B': {'serie': 'fsv.1012', 'scala': 0.1, 'segno': True},
+            '424C': {'serie': 'fsv.1021', 'scala': 0.1, 'segno': True},
+            '424D': {'serie': 'fsv.1022', 'scala': 0.1, 'segno': True},
+            '424E': {'serie': 'fsv.1031', 'scala': 0.1, 'segno': True},
+            '424F': {'serie': 'fsv.1032', 'scala': 0.1, 'segno': True},
+            '4250': {'serie': 'fsv.1041', 'scala': 0.1, 'segno': True},
+            '4251': {'serie': 'fsv.1042', 'scala': 0.1, 'segno': True},
+            '4252': {'serie': 'fsv.1051', 'scala': 0.1, 'segno': True},
+            '4253': {'serie': 'fsv.1052', 'scala': 0.1, 'segno': True},
+            '4254': {'serie': 'fsv.2011', 'scala': 0.1, 'segno': True},
+            '4255': {'serie': 'fsv.2012', 'scala': 0.1, 'segno': True},
+            '4256': {'serie': 'fsv.2021', 'scala': 0.1, 'segno': True},
+            '4257': {'serie': 'fsv.2022', 'scala': 0.1, 'segno': True},
+            '4258': {'serie': 'fsv.2031', 'scala': 0.1, 'segno': True},
+            '4259': {'serie': 'fsv.2032', 'scala': 0.1, 'segno': True},
+            '425A': {'serie': 'fsv.2051', 'scala': 0.1, 'segno': True},
+            '425B': {'serie': 'fsv.2052', 'scala': 0.1, 'segno': True},
+            '425C': {'serie': 'fsv.2061', 'scala': 0.1, 'segno': True},
+            '425D': {'serie': 'fsv.2062', 'scala': 0.1, 'segno': True},
+            '425E': {'serie': 'fsv.2071', 'scala': 0.1, 'segno': True},
+            '425F': {'serie': 'fsv.2072', 'scala': 0.1, 'segno': True},
+            '4260': {'serie': 'fsv.3021', 'scala': 0.1, 'segno': True},
+            '4261': {'serie': 'fsv.3022', 'scala': 0.1, 'segno': True},
+            '4262': {'serie': 'fsv.3023', 'scala': 0.1, 'segno': True},
+            '4263': {'serie': 'fsv.3024'},
+            '4264': {'serie': 'fsv.3025'},
+            '4265': {'serie': 'fsv.3026', 'scala': 0.016666666666666666, 'segno': True},
+            '4266': {'serie': 'fsv.3032'},
+            '4267': {'serie': 'fsv.3033', 'scala': 0.1, 'segno': True},
+            '4269': {'serie': 'fsv.3043'},
+            '426A': {'serie': 'fsv.3044', 'scala': 0.1, 'segno': True},
+            '426B': {'serie': 'fsv.3045'},
+            '426C': {'serie': 'fsv.3052'},
+            '426D': {'serie': 'fsv.4012', 'scala': 0.1, 'segno': True},
+            '426E': {'serie': 'fsv.4013', 'scala': 0.1, 'segno': True},
+            '4270': {'serie': 'fsv.4024', 'scala': 0.1, 'segno': True},
+            '4271': {'serie': 'fsv.4025', 'scala': 0.1, 'segno': True},
+            '4272': {'serie': 'fsv.4033', 'scala': 0.1, 'segno': True},
+            '4273': {'serie': 'fsv.5011', 'scala': 0.1, 'segno': True},
+            '4274': {'serie': 'fsv.5012', 'scala': 0.1, 'segno': True},
+            '4275': {'serie': 'fsv.5013', 'scala': 0.1, 'segno': True},
+            '4276': {'serie': 'fsv.5014', 'scala': 0.1, 'segno': True},
+            '4277': {'serie': 'fsv.5015', 'scala': 0.1, 'segno': True},
+            '4278': {'serie': 'fsv.5016', 'scala': 0.1, 'segno': True},
+            '4279': {'serie': 'fsv.5017', 'scala': 0.1, 'segno': True},
+            '427A': {'serie': 'fsv.5018', 'scala': 0.1, 'segno': True},
+            '427B': {'serie': 'fsv.5019', 'scala': 0.1, 'segno': True},
+            '427C': {'serie': 'fsv.5021', 'scala': 0.1, 'segno': True},
+            '427D': {'serie': 'fsv.5031'},
+            '427E': {'serie': 'fsv.5032'},
+            '4286': {'serie': 'fsv.4042', 'scala': 0.1, 'segno': True},
+            '4287': {'serie': 'fsv.4043', 'scala': 0.1, 'segno': True},
+            '4288': {'serie': 'fsv.4045'},
+            '4289': {'serie': 'fsv.4046'},
+            '428A': {'serie': 'fsv.4052', 'scala': 0.1, 'segno': True},
+            '42CE': {'serie': 'fsv.3046', 'scala': 0.016666666666666666, 'segno': True},
+            '42DB': {'serie': 'fsv.5082', 'scala': 0.1, 'segno': True},
+            '42DC': {'serie': 'fsv.5083', 'scala': 0.1, 'segno': True},
+            '42DD': {'serie': 'fsv.5092', 'scala': 0.1, 'segno': True},
+            '42DE': {'serie': 'fsv.5093', 'scala': 0.1, 'segno': True},
+            '42ED': {'serie': 'fsv.3081'},
+            '42EE': {'serie': 'fsv.3082'},
+            '42EF': {'serie': 'fsv.3083'},
+            '42F0': {'serie': 'fsv.5023', 'scala': 0.1, 'segno': True}},
+ 'config': {'esp32': {'host': '127.0.0.1', 'porta': 1883, 'utente': 'pdc', 'password': ''}},
+ 'avvisi': {'esp_conn_rete': 'Collegamento al server MQTT',
+            'esp_conn_auth': 'Accesso al server MQTT',
+            'esp_config': 'Configurazione ESP32',
+            'esp_script': 'Script (lettura ESP32)',
+            'esp_offline': 'ESP32 non collegato',
+            'esp_muto': "La pompa non parla con l'ESP32"},
+ 'avvisi_brevi': {'esp_offline': 'ESP32 non collegato',
+                  'esp_muto': "La pompa non risponde all'ESP32",
+                  'esp_conn_rete': 'Server MQTT non raggiungibile'},
+ 'spiegano_silenzio': ['esp_offline', 'esp_muto'],
+ 'impostazioni': [{'id': 'collegamenti',
+                   'tab': 'collegamenti',
+                   'titolo': 'ESP32 (pompa di calore)',
+                   'nota': "L'ESP32 manda i dati a un server MQTT (Mosquitto); il pannello li legge da li'.",
+                   'campi': [{'chiave': 'esp32.host',
+                              'tipo': 'testo',
+                              'et': 'Indirizzo del server MQTT',
+                              'aiuto': '127.0.0.1 se sta sullo stesso computer del pannello.'},
+                             {'chiave': 'esp32.porta',
+                              'tipo': 'int',
+                              'et': 'Porta',
+                              'aiuto': '',
+                              'min': 1,
+                              'max': 65535},
+                             {'chiave': 'esp32.utente', 'tipo': 'testo', 'et': 'Utente MQTT', 'aiuto': ''},
+                             {'chiave': 'esp32.password', 'tipo': 'segreto', 'et': 'Password MQTT', 'aiuto': ''}]}],
+ 'dispositivi': {'sotto': 'Samsung EHS · via ESP32',
+                 'solo_con_dato': True,
+                 'altre': {'info.pdc.prodotto': 'Nome del prodotto',
+                           'info.pdc.nome_modello': 'Nome del modello',
+                           'info.pdc.micom': 'Codice software unità esterna',
+                           'info.pdc.eeprom': 'Codice EEPROM unità esterna'}}}
+# ==========================================================================
+# FONTE ESP32: la pompa letta dal suo bus da un ESP32, che manda i valori a un server MQTT (conf.json)
+# ==========================================================================
+# L'ESP manda righe «ora,dispositivo,codice,valore» (valori grezzi), solo quando un valore cambia; in piu' un «battito» al
+# minuto finche' la pompa parla. A ogni battito il pannello riscrive i valori fermi, sennò sembrerebbero dati mancanti.
+# Il protocollo MQTT lo parla mosquitto_sub: sessione persistente, cosi' il server tiene i messaggi mentre il pannello e' fermo.
+# shortcut: mosquitto_sub conferma il messaggio appena lo riceve, quindi un riavvio del pannello mentre smaltisce gli
+# arretrati ne puo' perdere qualcuno; se succede, client MQTT interno che conferma solo dopo il salvataggio.
+
+ESP = FONTI["esp32"]
+ARRETRATO = 300              # una riga piu' vecchia di cosi' e' un arretrato
+MESSAGGI_PER_PASSO = 50      # oltre, si va al giro dopo (il pannello resta reattivo mentre smaltisce gli arretrati)
+_SERIE_ESP = [s for c in ESP["codici"].values() for s in ([c["serie"]] if isinstance(c["serie"], str) else c["serie"])
+              if not s.startswith("diag.")]
+
+
+def esp_converti(codice, grezzo):
+    """(serie, valore) per ogni serie del codice: valore e' un numero, oppure un testo per gli stati e le FSV."""
+    c = ESP["codici"].get(codice)
+    if not c:
+        return []
+    v = grezzo - 65536 if c.get("segno") and 32767 < grezzo <= 65535 else grezzo
+    v = round(v * c.get("scala", 1), 3)
+    serie = [c["serie"]] if isinstance(c["serie"], str) else c["serie"]
+    if "valori" in c:
+        return [(s, c["valori"].get(str(grezzo), str(grezzo))) for s in serie]
+    return [(s, f"{v:g}" if s.startswith("fsv.") else float(v)) for s in serie]
+
+
+def esp_righe(testo):
+    """Le righe valide di un messaggio dati: [(ora, codice, valore grezzo)]. Senza orario (ESP mai sincronizzato) si saltano."""
+    out = []
+    for riga in testo.splitlines():
+        try:
+            ora, dispositivo, codice, valore = riga.split(",")
+            ora, valore = int(ora), int(valore)
+        except ValueError:
+            continue
+        if ora >= 1_000_000_000 and dispositivo in ESP["indirizzi"]:
+            out.append((ora, codice, valore))
+    return out
+
+
+def esp_testo(esadecimale):
+    """Il testo di un messaggio a struttura: caratteri leggibili senza riempitivi, altrimenti i byte come sono."""
+    try:
+        grezzo = bytes.fromhex(esadecimale)
+    except ValueError:
+        return ""
+    pulito = grezzo.strip(b"\x00\xff ")
+    return pulito.decode("ascii") if pulito and all(32 <= b < 127 for b in pulito) else grezzo.hex().upper()
+
+
+class ServizioESP(Raccoglitore):
+    def __init__(self, app):
+        super().__init__(app, ESP["sigla"])
+        self.proc, self.errori_proc = None, ""
+        self.coda = queue.Queue(maxsize=2000)
+        self.arretrati = 0
+        self.avviato = None
+
+    def intervallo(self):
+        return 1 if not self.coda.empty() else 5
+
+    # ----- collegamento -----
+    def _apri(self):
+        c = self.app.cfg.leggi()["esp32"]
+        cartella = self.app.base / "dati" / "mqtt"
+        cartella.mkdir(parents=True, exist_ok=True)
+        opzioni = cartella / "mosquitto_sub"     # la password sta in un file riservato, non nella riga di comando
+        opzioni.touch(mode=0o600)
+        opzioni.write_text(f"-u {c['utente']}\n-P {c['password']}\n" if c["password"] else "", encoding="utf-8")
+        comando = [ESP["comando"], "-h", str(c["host"]), "-p", str(c["porta"]), "-i", "pdcpannello", "-c", "-q", "1", "-F", "%t %x"]
+        for argomento in ESP["argomenti"].values():
+            comando += ["-t", argomento]
+        try:
+            self.proc = subprocess.Popen(comando, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                         env=dict(os.environ, XDG_CONFIG_HOME=str(cartella)))
+        except OSError as e:
+            raise ErroreConfig(f"Non trovo {ESP['comando']} (pacchetto mosquitto-clients): {e}") from e
+        atexit.register(self.proc.kill)
+        self.avviato = time.time()
+        try:
+            self.proc.wait(timeout=ESP["attesa_avvio"])     # accesso rifiutato o server spento: esce subito
+        except subprocess.TimeoutExpired:
+            threading.Thread(target=self._leggi, args=(self.proc,), daemon=True, name="mqtt").start()
+        else:
+            self._leggi(self.proc)
+            self._caduto()
+
+    def _leggi(self, proc):
+        for riga in proc.stdout:
+            self.coda.put(riga)
+        self.errori_proc = proc.stderr.read().strip()[-200:]
+
+    def _caduto(self):
+        motivo, self.proc = self.errori_proc or f"uscito con codice {self.proc.returncode}", None
+        tipo = "auth" if "not authorised" in motivo.lower() or "password" in motivo.lower() else "rete"
+        raise ErroreAPI(tipo, 0, f"Server MQTT{' non raggiungibile' if tipo == 'rete' else ''}: {motivo}")     # mosquitto_sub a server spento dice solo «Bad file descriptor»
+
+    def _controlla_collegamento(self):
+        if self.proc is None:
+            self._apri()
+        elif self.proc.poll() is not None and self.coda.empty():
+            self._caduto()
+
+    # ----- dati -----
+    def passo(self):
+        self._controlla_collegamento()
+        cambiati, prima = [], self.arretrati
+        for _ in range(MESSAGGI_PER_PASSO):
+            try:
+                argomento, _, esadecimale = self.coda.get_nowait().strip().partition(" ")
+                testo = bytes.fromhex(esadecimale).decode("utf-8", "replace")
+            except queue.Empty:
+                break
+            except ValueError:
+                continue
+            if argomento == ESP["argomenti"]["stato"]:
+                cambiati += self._stato_esp(testo.strip())
+            elif argomento == ESP["argomenti"]["dati"]:
+                cambiati += self._dati(testo)
+            elif argomento.startswith(ESP["argomenti"]["testi"].rstrip("#")):
+                cambiati += self._testo(argomento.rsplit("/", 1)[1], testo.strip())
+        self._controlla_muto()
+        if self.arretrati and self.arretrati == prima and self.coda.empty():     # smaltiti: una riga sola
+            log.info("ESP32: recuperati %d valori arretrati", self.arretrati)
+            self.arretrati = 0
+        return cambiati
+
+    def _stato_esp(self, stato):
+        if stato not in ("online", "offline"):
+            return []
+        prima = self.app.db.ultimi_dict().get("pdc.salute")
+        if not prima or prima[3] != stato:
+            log.info("ESP32: %s", "collegato" if stato == "online" else "non collegato")
+        rec = Rec()
+        rec.stati["pdc.salute"] = stato
+        if stato == "offline":
+            self.app.eventi.apri("esp_offline", "L'ESP32 non e' collegato (corrente, Wi-Fi o rete di casa).", "errore")
+        else:
+            self.app.eventi.chiudi("esp_offline")
+        return self.app.db.salva(rec, int(time.time()))
+
+    def _testo(self, codice, esadecimale):
+        serie, v = ESP["testi"].get(codice), esp_testo(esadecimale)
+        if not serie or not v:
+            return []
+        rec = Rec()
+        rec.stati[serie] = v
+        cambiati = self.app.db.salva(rec, int(time.time()))
+        if cambiati:
+            log.info("ESP32: la pompa comunica %s = %s (codice %s, byte %s)", serie, v, codice, esadecimale)
+        return cambiati
+
+    def _dati(self, testo):
+        """Un messaggio: le righe si salvano istante per istante, col loro orario (anche quelle arretrate)."""
+        istanti = {}
+        for ora, codice, grezzo in esp_righe(testo):
+            istanti.setdefault(ora, []).append((codice, grezzo))
+        cambiati = []
+        for ora in sorted(istanti):
+            rec, battito = Rec(), False
+            for codice, grezzo in istanti[ora]:
+                battito = battito or codice == ESP["battito"]
+                for serie, v in esp_converti(codice, grezzo):
+                    self._annota(serie, v)
+                    if isinstance(v, str):
+                        rec.stati[serie] = v
+                    else:
+                        rec.agg_num(serie, ora, v)
+            if ora < time.time() - ARRETRATO:
+                self.arretrati += len(istanti[ora])
+            cambiati += self.app.db.salva(rec, ora)
+            if battito:
+                cambiati += self._riporta(ora)
+        return cambiati
+
+    def _riporta(self, ora):
+        """Al battito: i valori fermi si riscrivono all'istante `ora` (l'ultimo noto fino ad allora)."""
+        db, rec, dal = self.app.db, Rec(), self.app.db.cambio_fonte()
+        with closing(db._c()) as c:
+            for serie in _SERIE_ESP:
+                r = c.execute("SELECT ts, num, txt FROM ultimo WHERE serie=?", (serie,)).fetchone()
+                if not r or r[0] < dal or r[0] == ora:
+                    continue
+                testuale = r[1] is None
+                if r[0] > ora:       # arretrato: serve il valore di allora, non quello di adesso
+                    tabella, colonna = ("stati", "valore") if testuale else ("misure", "valore")
+                    v = c.execute(f"SELECT {colonna} FROM {tabella} WHERE serie=? AND ts<=? AND ts>=? ORDER BY ts DESC LIMIT 1",
+                                  (serie, ora, dal)).fetchone()
+                    if not v:
+                        continue
+                    v = v[0]
+                else:
+                    v = r[2] if testuale else r[1]
+                if testuale:
+                    rec.stati[serie] = v
+                else:
+                    rec.agg_num(serie, ora, v)
+        return db.salva(rec, ora)
+
+    def _annota(self, serie, v):
+        """Le righe del registro per le cose che interessano: riavvii, memoria, errori della pompa."""
+        if serie not in ("diag.esp_avvio", "diag.esp_memoria", "pdc.errore"):
+            return
+        r = self.app.db.ultimi_dict().get(serie)
+        prima = None if not r else r[3] if serie == "pdc.errore" else r[2]
+        if serie == "diag.esp_avvio" and v != prima:
+            log.info("ESP32: avviato (accensione numero %d)", v)
+        elif serie == "diag.esp_memoria" and v < ESP["memoria_minima"] and (prima is None or v < prima):
+            log.warning("ESP32: memoria libera scesa a %d byte", v)
+        elif serie == "pdc.errore" and v != prima and (prima is not None or v != "0"):
+            log.warning("ESP32: codice errore della pompa %s", v)
+
+    def _controlla_muto(self):
+        """ESP collegato ma nessun battito: la pompa non gli parla (fili del bus)."""
+        ult = self.app.db.ultimi_dict()
+        collegato = (ult.get("pdc.salute") or (0, 0, 0, ""))[3] == "online"
+        battito = (ult.get("diag.esp_bus") or (0, 0))[1]
+        muto = collegato and time.time() - max(battito, self.avviato or 0) > ESP["muto_dopo"]
+        if muto:
+            self.app.eventi.apri("esp_muto", "L'ESP32 e' collegato ma la pompa non gli parla: controlla i fili F1/F2 (oppure e' fermo il server MQTT).", "errore")
+        elif collegato:
+            self.app.eventi.chiudi("esp_muto")
+
+
+def _righe_stato_esp(app):
+    """Le righe della scheda Stato proprie dell'ESP32: [{et, cls, testo, nota}]."""
+    ult, ora = app.db.ultimi_dict(), time.time()
+
+    def quando(ts):
+        return datetime.fromtimestamp(ts).strftime("dal %d/%m %H:%M")
+
+    righe = []
+    salute = ult.get("pdc.salute")
+    if salute:
+        with closing(app.db._c()) as c:
+            r = c.execute("SELECT MAX(ts) FROM stati WHERE serie='pdc.salute'").fetchone()
+        acceso = salute[3] == "online"
+        righe.append({"et": "collegamento", "cls": "si" if acceso else "bad", "testo": "Online" if acceso else "Offline", "nota": quando(r[0] or salute[1])})
+    else:
+        righe.append({"et": "collegamento", "cls": "no", "testo": "mai visto", "nota": ""})
+    battito = ult.get("diag.esp_bus")
+    fresco = battito and ora - battito[1] <= ESP["muto_dopo"]
+    nota = f"ultimo alle {datetime.fromtimestamp(battito[1]).strftime('%H:%M')}" if battito else "mai"
+    righe.append({"et": "dati dalla pompa", "cls": "si" if fresco else "bad", "testo": "In arrivo" if fresco else "Fermi", "nota": nota})
+    wifi = ult.get("diag.esp_wifi")
+    if wifi:
+        parola, colore = qualita_wifi(-wifi[2])
+        righe.append({"et": "segnale Wi-Fi", "cls": colore, "testo": parola, "nota": f"{wifi[2]:.0f} dBm"})
+    return righe
+
+
+NOMI[ESP["sigla"]] = ESP["nome"]
+ESP.update(lettore=ServizioESP, righe_stato=_righe_stato_esp)
 #@@PARTE fonte_smartthings@@
 FONTI['smartthings'] = {'nome': 'SmartThings',
  'predefinita': True,
@@ -1658,6 +2098,15 @@ FONTI['smartthings'] = {'nome': 'SmartThings',
                               'max': 600}],
                    'tab': 'collegamenti'}],
  'dispositivi': {'sotto': 'Samsung EHS · via SmartThings',
+                 'fissi': ['info.pdc.nome',
+                           'info.pdc.binary',
+                           'info.pdc.descrizione',
+                           'info.pdc.anno',
+                           'info.pdc.seriale',
+                           'info.pdc.modello',
+                           'info.pdc.versioni',
+                           'info.pdc.firmware',
+                           'info.pdc.piattaforma'],
                  'seriale_mancante': 'SmartThings non lo comunica.',
                  'info.pdc.driver': 'Driver SmartThings',
                  'id': 'ID SmartThings',
@@ -2250,7 +2699,6 @@ ST.update(_funzioni)
 import bisect
 import collections
 import gzip
-import queue
 import struct
 import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -2260,7 +2708,7 @@ WEB_ASSETS = {
     'app.css': r''':root{
   --bg:#0b0f17; --bg2:#0f1521; --card:#121a28; --card2:#172033; --linea:rgba(255,255,255,.07);
   --txt:#eef2f8; --mut:#a9b4c7; --mut2:#8491a8;
-  --casa:#ff6b57; --acs:#4da3ff; --est:#34d3b0; --en:#ffb547; --amb:#a78bfa; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
+  --casa:#ff6b57; --acs:#4da3ff; --est:#34d3b0; --en:#ffb547; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
   --c-casa:255,107,87; --c-acs:77,163,255; --c-est:52,211,176; --c-en:255,181,71; --c-bad:255,93,108; --c-ok:98,235,166;
   --r:16px; --sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);
 }
@@ -3955,6 +4403,14 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.29.0', quando: '12 dicembre 2026', titolo: 'Pronto per l’ESP32', righe: [
+    ['n', 'Fonte ESP32 completata', 'Legge anche numero di serie, versioni software e scambiatore interno dal bus della pompa. I dati fissi già letti restano visibili dopo il cambio di fonte, con scritto da dove vengono. Manca solo la prova con l’apparecchio vero.'],
+    ['m', 'Strumenti di ogni fonte', 'I comandi di diagnostica che valgono per una sola fonte stanno nella sua cartella; «pdc_strumenti.py» si costruisce insieme al pannello.'],
+    ['s', 'Analisi dei dati', 'Il comando «analisi» torna a calcolare efficienza e bollitore (con la 0.28.0 quelle parti davano errore).'],
+    ['m', 'Ricircolo nelle impostazioni', 'Le fasce a ricircolo spento non sono più scritte nel programma: si mettono in config.json → bollitore. Senza, quel calcolo si salta.'],
+    ['m', 'Registro più pulito', 'Un guasto che si ripete viene scritto una volta sola, non a ogni tentativo.'],
+    ['m', 'Date nei nomi dei file', 'Esportazioni e analisi con giorno-mese-anno.'],
+  ]},
   {v: '0.28.0', quando: '12 dicembre 2026', titolo: 'La fonte dei dati si sceglie', righe: [
     ['n', 'Fonti dei dati separate', 'Tutto ciò che dipende da dove arrivano i dati della pompa (lettura, comandi, impostazioni, avvisi, tempi) sta in una cartella a parte, una per fonte. Si sceglie con «fonte» nelle impostazioni generali di config.json. Per ora la fonte completa è SmartThings, e con quella il pannello si comporta come prima.'],
     ['n', 'Dato vero al posto della stima', 'Quando la fonte manda il calore prodotto, la mandata obiettivo o un contatore elettrico fitto, il pannello usa quelli; dove mancano continua a stimarli.'],
@@ -4518,7 +4974,8 @@ function statoImpostazioni(st) {
   const ok = (v, msg) => v ? pallino('si', 'OK') : pallino('bad', msg || 'Problema');
   return [
     ...(s ? [...(acc ? [riga(`${esc(s.nome)} · accesso`, acc)] : []),
-    riga(`${esc(s.nome)} · ultima lettura`, s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`)] : []),
+    riga(`${esc(s.nome)} · ${esc(s.lettura || 'ultima lettura')}`, s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`),
+    ...s.righe.map(r => riga(`${esc(s.nome)} · ${esc(r.et)}`, pallino(r.cls, esc(r.testo)) + (r.nota ? `${SEP}<small class="mut">${esc(r.nota)}</small>` : '')))] : []),
     riga('Netatmo · Smarther', !n.configurato ? pallino('no', 'non configurato') : n.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(n.messaggio)}</small>` : `${ok(n.ultimo_ok)}${SEP}<small class="mut">${fa(n.ultimo_ok)}</small>`),
     ...(st.fonte_dal ? [riga('Dati della pompa', `${esc(st.fonte_dal.nome)}${SEP}<small class="mut">dal ${dm(st.fonte_dal.ts)}</small>`)] : []),
     riga('Telegram', !t.abilitato ? pallino('off', 'spento') : t.problema ? pallino('bad', 'da configurare') + `${SEP}<small class="mut">${esc(t.problema)}</small>` : t.messaggio ? pallino('bad', 'ultimo invio fallito') + `${SEP}<small class="mut">${esc(t.messaggio)}</small>` : pallino('si', 'attivo') + (t.ultimo_ok ? `${SEP}<small class="mut">ultimo messaggio ${fa(t.ultimo_ok)}</small>` : '')),
@@ -7374,7 +7831,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         for k in ("el", "calore", "el_cop"):
             for m in tot[k]:
                 tot[k][m] += g[k].get(m, 0.0)
-    el_c =tot["el_cop"]["casa"] + tot["el_cop"]["acs"]
+    el_c = tot["el_cop"]["casa"] + tot["el_cop"]["acs"]
     cal_c = tot["calore"]["casa"] + tot["calore"]["acs"]
     # cicli: un "ciclo" e' un tratto continuo in un modo
     cicli = {}
@@ -7384,13 +7841,12 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         cicli[m] = {"n": len(durate), "media_min": _media(durate),
                     "brevi": sum(1 for d in durate if d < 10), "max_min": round(max(durate), 1) if durate else None}
     sbr = elenco_sbrinamenti(db, da, a, ora)
-    sbrinamenti = sbr["n"]
     curva_cop = {}
     for m in ("casa", "acs"):
         curva_cop[m] = [{"da": b, "a": b + 2, "cop": round(d[0] / d[1], 2), "ore": round(d[2] * ore_h, 1)}
                         for b, d in sorted(bins[m].items()) if d[2] * passo >= 1800 and d[1] > 0]     # almeno mezz'ora di dati
     return {
-        "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbrinamenti, "sbr": sbr, "cop_dt_min": COP_DT_MIN,
+        "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbr["n"], "sbr": sbr, "cop_dt_min": COP_DT_MIN,
         "calore": "stimato" if not celle_calore["misurato"] else "in parte" if celle_calore["stimato"] else "misurato",
         "tot": {"el_casa": round(tot["el"]["casa"], 1), "el_acs": round(tot["el"]["acs"], 1),
                 "el_riposo": round(tot["el"]["riposo"], 1),
@@ -7490,7 +7946,7 @@ def csv_esporta(app, q):
             for serie, ts, val in c.execute("SELECT serie, ts, valore FROM misure WHERE ts BETWEEN ? AND ? "
                                             "ORDER BY serie, ts", (da, ora)):
                 w.writerow([serie, time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), num_it(float(val))])
-        nome = f"pdc-misure-{time.strftime('%Y%m%d', lt)}.csv"
+        nome = f"pdc-misure-{time.strftime('%d-%m-%Y', lt)}.csv"
     else:
         giorni = q_int(q, "giorni", 28, 1, 90)
         da = oggi0 - (giorni - 1) * 86400
@@ -7508,7 +7964,7 @@ def csv_esporta(app, q):
             if prezzo > 0:
                 riga.append(num_it(round((g["el_casa"] + g["el_acs"] + g["el_riposo"]) * prezzo, 2)))
             w.writerow(riga)
-        nome = f"pdc-giorni-{time.strftime('%Y%m%d', lt)}.csv"
+        nome = f"pdc-giorni-{time.strftime('%d-%m-%Y', lt)}.csv"
     return ("\ufeff" + out.getvalue()).encode("utf-8"), nome
 
 
@@ -9140,7 +9596,8 @@ def stato_collegamenti(app, ora):
     return {
         "versione": VERSIONE, "python": sys.version.split()[0], "demo": app.demo,
         "avviato": int(AVVIO), "porta": cfg["generale"]["porta"], "cartella": str(app.base),
-        "fonte": {"nome": app.fonte["nome"], **sv(app.fonte.get("sigla")), "accesso": info_accesso(app)} if "lettore" in app.fonte else None,
+        "fonte": {"nome": app.fonte["nome"], **sv(app.fonte.get("sigla")), "accesso": info_accesso(app), "lettura": app.fonte.get("etichetta_lettura"),
+                  "righe": app.fonte["righe_stato"](app) if "righe_stato" in app.fonte else []} if "lettore" in app.fonte else None,
         "fonte_dal": {"nome": app.fonte["nome"], "ts": app.db.cambio_fonte()} if app.db.cambio_fonte() else None,
         "netatmo": {**sv("nt"), "token_scade": int(float(nt.get("expires_at") or 0)) or None,
                     "configurato": bool(nt.get("client_id") and nt.get("refresh_token"))},
@@ -9865,7 +10322,7 @@ def _riga(et, v=None, k="t", cls="", nota=""):
     return {"et": et, "v": v if v not in ("", None) else None, "k": k, "cls": cls, "nota": nota}
 
 
-WIFI_SMARTHER = ((56, "ottima", "si"), (71, "buona", "si"), (86, "sufficiente", "warn"), (999, "debole", "off"))
+WIFI_QUALITA = ((56, "ottima", "si"), (71, "buona", "si"), (86, "sufficiente", "warn"), (999, "debole", "off"))     # soglie di Netatmo (= -dBm)
 MODI_SMARTHER = {"schedule": "Programma", "home": "Programma (in casa)", "manual": "Manuale", "away": "Assente",
                  "hg": "Antigelo", "off": "Spento", "max": "Massimo"}
 
@@ -9897,6 +10354,12 @@ def _stato_connessione(ult, ora, serie_stato, valore_ok, serie_dato, tol):
     if r and r[3] == valore_ok:
         return "Online", "si"
     return ("Online", "si") if d and ora - d[1] <= tol else ("—", "no")
+
+
+def qualita_wifi(attenuazione):
+    """(parola, classe) del segnale Wi-Fi; piu' il numero e' basso, meglio e'. Stessa scala per tutti gli apparecchi."""
+    _, parola, colore = next(x for x in WIFI_QUALITA if attenuazione <= x[0])
+    return parola.capitalize(), colore
 
 
 def _riga_rete(ip, mac, etichetta_mac="MAC"):
@@ -9968,6 +10431,16 @@ def _scheda_pdc(app, ult, cfg, ora, tol):
         ]},
         {"titolo": "Rete", "righe": _riga_rete(cfg["dispositivi"].get("ip_pdc", ""), _mac_normale(cfg["dispositivi"].get("mac_pdc", "")))},
     ]
+    gruppi[0]["righe"] += [_riga(et, t(serie)) for serie, et in e.get("altre", {}).items()]     # righe solo di questa fonte
+    if e.get("solo_con_dato"):      # spariscono le righe senza dato (quelle con una nota spiegano perche' mancano)
+        gruppi = [dict(g, righe=righe) for g in gruppi if (righe := [x for x in g["righe"] if x["v"] is not None or x["nota"]])]
+    storia = app.db.storia_fonte()
+    cambio = app.db.cambio_fonte()
+    vecchi = [r for s, r in ult.items() if s.startswith("info.pdc.") and r[1] < cambio]
+    if vecchi:      # dati fissi rimasti da prima del cambio di fonte: si dice da dove vengono
+        quando = max(r[1] for r in vecchi)
+        gruppi[0]["righe"].append(_riga("Dati fissi letti da",
+                                        f"{FONTI[fonte_in(storia, quando)]['nome']}, il {datetime.fromtimestamp(quando).strftime('%d/%m/%Y')}"))
     r = ult.get("acs.temperatura")
     return {"id": "pdc", "titolo": "Pompa di calore", "sotto": e.get("sotto", f"Samsung EHS · via {app.fonte['nome']}"),
             "loghi": ["samsung"], "marca": "Samsung",
@@ -9988,8 +10461,8 @@ def _scheda_smarther(app, ult, cfg, ora, tol):
     if w is None:
         wifi = _riga("Qualità del Wi-Fi", None)
     else:
-        q = next(x for x in WIFI_SMARTHER if w <= x[0])
-        wifi = _riga("Qualità del Wi-Fi", f"{q[1].capitalize()} ({int(w)})", "b", q[2],
+        parola, colore = qualita_wifi(w)
+        wifi = _riga("Qualità del Wi-Fi", f"{parola} ({int(w)})", "b", colore,
                      "Il numero è quello di Netatmo: più è basso, meglio è.")
     richiesta = num("casa.richiesta_calore")
     mod = dc.get("modello_smarther", "")
@@ -10096,6 +10569,7 @@ STORICO_SERIE = {
                                                   if "info.pdc.driver" in f.get("dispositivi", {})), "Driver")),
     "info.pdc.piattaforma": ("Pompa di calore", "Piattaforma"),
     "info.nt.firmware": ("Smarther", "Firmware"),
+    **{s: ("Pompa di calore", et) for f in FONTI.values() for s, et in f.get("dispositivi", {}).get("altre", {}).items()},     # righe proprie di una fonte
 }
 
 
@@ -10843,7 +11317,7 @@ def api_fsv(app, corpo, gestore):
 # --------------------------------------------------------------------------
 
 
-def valida_regolazione(app, cosa, valore, ult):
+def valida_regolazione(cosa, valore, ult):
     """-> (valore pulito, errore)"""
     d = REGOLAZIONI.get(cosa)
     if not d:
@@ -10880,7 +11354,7 @@ def _registra_reg_rifiutata(app, cosa, prima, dopo, ip, motivo):
 def modifica_regolazione(app, cosa, valore, ip):
     """Cambia UNA regolazione: -> {'ok': bool, 'errore'?}. Come per gli FSV, il valore va riletto dalla pompa."""
     ult = app.db.ultimi_dict()
-    v, err = valida_regolazione(app, cosa, valore, ult)
+    v, err = valida_regolazione(cosa, valore, ult)
     if err:
         return {"ok": False, "errore": err}
     d = REGOLAZIONI[cosa]
@@ -11337,7 +11811,7 @@ def plugin_sincronizza(app):
                     nuovi.append(p.nome)
             elif not voglio and p.avviato:
                 _ferma_plugin(p)
-            elif not voglio and p.stato == "errore" and p.modulo is not None:
+            elif not voglio and p.stato == "errore":
                 p.stato, p.errore = "spento", ""
         if nuovi:
             log.info("Plugin avviati (%d): %s", len(nuovi), ", ".join(nuovi))
@@ -11481,7 +11955,7 @@ def api_plugin_ricarica(app, corpo, h):
 RICARICABILI = ("web", "impostazioni", "dispositivi", "controlli", "plugin")
 NOMI_PARTI = {"nucleo": "nucleo della raccolta dati", "web": "pagine e API", "telegram": "avvisi Telegram",
               "impostazioni": "Impostazioni", "manutenzione": "backup e manutenzione",
-              "dispositivi": "Dispositivi", "controlli": "comandi allo Smarther", "plugin": "plugin e integrazioni", "aggiorna": "aggiornamento a caldo",
+              "dispositivi": "Dispositivi", "controlli": "comandi a pompa e Smarther", "plugin": "plugin e integrazioni", "aggiorna": "aggiornamento a caldo",
               "comandi": "avvio e comandi"}
 _RX_PARTE = re.compile(r"^#@@PARTE (\w+)@@\n", re.M)
 _RX_VERSIONE = re.compile(r'^VERSIONE = "([^"]*)"$', re.M)

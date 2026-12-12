@@ -64,7 +64,7 @@ function scegli(grandezze, parti, spazio) {         // la prima grandezza (dalla
 }
 
 // Fuori: i gradi con il decimale (come nel pannello), un solo corpo (22), umidità sempre sulla stessa riga: «Umidità 100%» entra con
-// temperature fino a -9,9° (con -10,5° e 100% l'etichetta verrebbe troncata: a Ciriè praticamente mai).
+// temperature fino a -9,9° (con -10,5° e 100% l'etichetta verrebbe troncata: praticamente mai).
 const CORPO_FUORI = 22;
 
 // ---- dati: dal pannello; se non risponde, l'ultimo salvato (con l'avviso)

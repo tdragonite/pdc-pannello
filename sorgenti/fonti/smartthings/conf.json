@@ -654,6 +654,7 @@
   ],
   "dispositivi": {
     "sotto": "Samsung EHS · via SmartThings",
+    "fissi": ["info.pdc.nome", "info.pdc.binary", "info.pdc.descrizione", "info.pdc.anno", "info.pdc.seriale", "info.pdc.modello", "info.pdc.versioni", "info.pdc.firmware", "info.pdc.piattaforma"],
     "seriale_mancante": "SmartThings non lo comunica.",
     "info.pdc.driver": "Driver SmartThings",
     "id": "ID SmartThings",

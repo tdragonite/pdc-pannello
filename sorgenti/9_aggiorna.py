@@ -10,7 +10,7 @@
 RICARICABILI = ("web", "impostazioni", "dispositivi", "controlli", "plugin")
 NOMI_PARTI = {"nucleo": "nucleo della raccolta dati", "web": "pagine e API", "telegram": "avvisi Telegram",
               "impostazioni": "Impostazioni", "manutenzione": "backup e manutenzione",
-              "dispositivi": "Dispositivi", "controlli": "comandi allo Smarther", "plugin": "plugin e integrazioni", "aggiorna": "aggiornamento a caldo",
+              "dispositivi": "Dispositivi", "controlli": "comandi a pompa e Smarther", "plugin": "plugin e integrazioni", "aggiorna": "aggiornamento a caldo",
               "comandi": "avvio e comandi"}
 _RX_PARTE = re.compile(r"^#@@PARTE (\w+)@@\n", re.M)
 _RX_VERSIONE = re.compile(r'^VERSIONE = "([^"]*)"$', re.M)

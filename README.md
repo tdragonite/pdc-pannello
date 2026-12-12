@@ -8,7 +8,7 @@ Tutto sta in **un solo file Python** (`pdc_pannello.py`), senza installare nulla
 
 ## Per cominciare
 
-1. Serve una macchina sempre accesa (di solito un **server Linux**) con **Python 3.10 o più recente** e un account SmartThings con la pompa dentro. Facoltativi: Netatmo (Smarther), un bot Telegram, un reverse proxy per usarlo da fuori.
+1. Serve una macchina sempre accesa (di solito un **server Linux**) con **Python 3.10 o più recente** e un account SmartThings con la pompa dentro (in alternativa, ancora da collaudare sul campo, un ESP32 sul bus della pompa che manda i dati a un server MQTT). Facoltativi: Netatmo (Smarther), un bot Telegram, un reverse proxy per usarlo da fuori.
 2. Metti `pdc_pannello.py` e `pdc_strumenti.py` in una cartella, per esempio `/opt/pdc`.
 3. Per provarlo subito con dati finti: `python3 pdc_pannello.py --demo --porta 7010`, poi apri `http://localhost:7010`.
 4. Per usarlo davvero, segui [docs/installazione.md](docs/installazione.md): collegare SmartThings e Netatmo, scegliere la password, avviarlo.

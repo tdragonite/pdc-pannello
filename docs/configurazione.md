@@ -29,7 +29,8 @@ I comandi «da guardare» (`stato`, `telegram-prova`…) si lanciano a mano con 
 
 | Sezione | Cosa c'è |
 |---|---|
-| `generale` | `porta` (7000), `host` (`0.0.0.0` = raggiungibile dalla rete; `127.0.0.1` = solo da quella macchina; `--host` all'avvio ha la precedenza), `intervallo_pdc_secondi` (60, minimo 20), `intervallo_netatmo_secondi` (120), `database`, `sessione_giorni` (30), `porta_lock`, `fonte` (da dove arrivano i dati della pompa: vuoto = SmartThings; serve il riavvio) |
+| `generale` | `porta` (7000), `host` (`0.0.0.0` = raggiungibile dalla rete; `127.0.0.1` = solo da quella macchina; `--host` all'avvio ha la precedenza), `intervallo_pdc_secondi` (60, minimo 20), `intervallo_netatmo_secondi` (120), `database`, `sessione_giorni` (30), `porta_lock`, `fonte` (da dove arrivano i dati della pompa: vuoto = SmartThings, `esp32` = ESP32 via MQTT; serve il riavvio) |
+| `esp32` | solo con quella fonte: `host` (127.0.0.1), `porta` (1883), `utente`, `password` del server MQTT; serve `mosquitto-clients` |
 | `accesso` | utente e hash della password (non scrivere l'hash a mano); `chiave_proxy` (facoltativa, almeno 32 caratteri): login già fatto dal reverse proxy |
 | `smartthings` | `device_id`, `pat`, `oauth` (compilato da `st-oauth`; i token ruotano da soli) e `refresh` (`attivo`, `ogni_secondi`: vedi «Dati più freschi») |
 | `netatmo` | chiavi dell'app, token (ruotano da soli), `home_id`, `room_id` |
@@ -41,7 +42,7 @@ I comandi «da guardare» (`stato`, `telegram-prova`…) si lanciano a mano con 
 | `stazione` | `url`: indirizzo dei dati della stazione WeatherLink vicina (umidità esterna); vuoto = spenta. Si cambia da *Impostazioni → Collegamenti* |
 | `umidita` | `giallo` (60), `rosso` (70), `minuti` (30), `rientro_punti` (2): le soglie dell'umidità, uniche per Telegram, Dashboard e grafico |
 | `tariffa` | `prezzo_kwh`: euro per kWh (0 = non mostrare i costi) |
-| `bollitore` | `litri` (300): serve per la salute del bollitore |
+| `bollitore` | `litri` (300): serve per la salute del bollitore; `ricircolo_spento` (fasce orarie, es. `13:00-17:00,22:00-07:00`) e `ricircolo_dal` (`GG-MM-AAAA HH:MM`), facoltativi: con questi il comando `analisi` misura quanto si raffredda l'acqua a ricircolo spento |
 | `backup` | `attivo`, `cartella` (`dati/backup`), `copie` (copie sul disco, 7), `bucket` (destinazione di rclone, vuoto = solo disco), `rclone_config` |
 | `conservazione` | quanti giorni di dati dettagliati tenere (365) e ogni quanti minuti fare la media dopo (15); `elimina_dati_grezzi_ciclo` (sì) toglie i byte grezzi del ciclo quando compatta |
 | `plugin` | un riquadro per plugin: `attivo` (spento di partenza) e i campi che il plugin dichiara. Per Alexa: `segreto`, `skill_id`, `verifica_firma` (vedi [plugin.md](plugin.md)). Si cambiano da *Impostazioni → Integrazioni* |

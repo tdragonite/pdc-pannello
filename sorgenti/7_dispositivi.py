@@ -43,7 +43,7 @@ def _riga(et, v=None, k="t", cls="", nota=""):
     return {"et": et, "v": v if v not in ("", None) else None, "k": k, "cls": cls, "nota": nota}
 
 
-WIFI_SMARTHER = ((56, "ottima", "si"), (71, "buona", "si"), (86, "sufficiente", "warn"), (999, "debole", "off"))
+WIFI_QUALITA = ((56, "ottima", "si"), (71, "buona", "si"), (86, "sufficiente", "warn"), (999, "debole", "off"))     # soglie di Netatmo (= -dBm)
 MODI_SMARTHER = {"schedule": "Programma", "home": "Programma (in casa)", "manual": "Manuale", "away": "Assente",
                  "hg": "Antigelo", "off": "Spento", "max": "Massimo"}
 
@@ -75,6 +75,12 @@ def _stato_connessione(ult, ora, serie_stato, valore_ok, serie_dato, tol):
     if r and r[3] == valore_ok:
         return "Online", "si"
     return ("Online", "si") if d and ora - d[1] <= tol else ("—", "no")
+
+
+def qualita_wifi(attenuazione):
+    """(parola, classe) del segnale Wi-Fi; piu' il numero e' basso, meglio e'. Stessa scala per tutti gli apparecchi."""
+    _, parola, colore = next(x for x in WIFI_QUALITA if attenuazione <= x[0])
+    return parola.capitalize(), colore
 
 
 def _riga_rete(ip, mac, etichetta_mac="MAC"):
@@ -146,6 +152,16 @@ def _scheda_pdc(app, ult, cfg, ora, tol):
         ]},
         {"titolo": "Rete", "righe": _riga_rete(cfg["dispositivi"].get("ip_pdc", ""), _mac_normale(cfg["dispositivi"].get("mac_pdc", "")))},
     ]
+    gruppi[0]["righe"] += [_riga(et, t(serie)) for serie, et in e.get("altre", {}).items()]     # righe solo di questa fonte
+    if e.get("solo_con_dato"):      # spariscono le righe senza dato (quelle con una nota spiegano perche' mancano)
+        gruppi = [dict(g, righe=righe) for g in gruppi if (righe := [x for x in g["righe"] if x["v"] is not None or x["nota"]])]
+    storia = app.db.storia_fonte()
+    cambio = app.db.cambio_fonte()
+    vecchi = [r for s, r in ult.items() if s.startswith("info.pdc.") and r[1] < cambio]
+    if vecchi:      # dati fissi rimasti da prima del cambio di fonte: si dice da dove vengono
+        quando = max(r[1] for r in vecchi)
+        gruppi[0]["righe"].append(_riga("Dati fissi letti da",
+                                        f"{FONTI[fonte_in(storia, quando)]['nome']}, il {datetime.fromtimestamp(quando).strftime('%d/%m/%Y')}"))
     r = ult.get("acs.temperatura")
     return {"id": "pdc", "titolo": "Pompa di calore", "sotto": e.get("sotto", f"Samsung EHS · via {app.fonte['nome']}"),
             "loghi": ["samsung"], "marca": "Samsung",
@@ -166,8 +182,8 @@ def _scheda_smarther(app, ult, cfg, ora, tol):
     if w is None:
         wifi = _riga("Qualità del Wi-Fi", None)
     else:
-        q = next(x for x in WIFI_SMARTHER if w <= x[0])
-        wifi = _riga("Qualità del Wi-Fi", f"{q[1].capitalize()} ({int(w)})", "b", q[2],
+        parola, colore = qualita_wifi(w)
+        wifi = _riga("Qualità del Wi-Fi", f"{parola} ({int(w)})", "b", colore,
                      "Il numero è quello di Netatmo: più è basso, meglio è.")
     richiesta = num("casa.richiesta_calore")
     mod = dc.get("modello_smarther", "")
@@ -274,6 +290,7 @@ STORICO_SERIE = {
                                                   if "info.pdc.driver" in f.get("dispositivi", {})), "Driver")),
     "info.pdc.piattaforma": ("Pompa di calore", "Piattaforma"),
     "info.nt.firmware": ("Smarther", "Firmware"),
+    **{s: ("Pompa di calore", et) for f in FONTI.values() for s, et in f.get("dispositivi", {}).get("altre", {}).items()},     # righe proprie di una fonte
 }
 
 

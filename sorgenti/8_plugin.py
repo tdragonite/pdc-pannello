@@ -222,7 +222,7 @@ def plugin_sincronizza(app):
                     nuovi.append(p.nome)
             elif not voglio and p.avviato:
                 _ferma_plugin(p)
-            elif not voglio and p.stato == "errore" and p.modulo is not None:
+            elif not voglio and p.stato == "errore":
                 p.stato, p.errore = "spento", ""
         if nuovi:
             log.info("Plugin avviati (%d): %s", len(nuovi), ", ".join(nuovi))

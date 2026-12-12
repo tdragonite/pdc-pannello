@@ -1144,6 +1144,14 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.29.0', quando: '12 dicembre 2026', titolo: 'Pronto per l’ESP32', righe: [
+    ['n', 'Fonte ESP32 completata', 'Legge anche numero di serie, versioni software e scambiatore interno dal bus della pompa. I dati fissi già letti restano visibili dopo il cambio di fonte, con scritto da dove vengono. Manca solo la prova con l’apparecchio vero.'],
+    ['m', 'Strumenti di ogni fonte', 'I comandi di diagnostica che valgono per una sola fonte stanno nella sua cartella; «pdc_strumenti.py» si costruisce insieme al pannello.'],
+    ['s', 'Analisi dei dati', 'Il comando «analisi» torna a calcolare efficienza e bollitore (con la 0.28.0 quelle parti davano errore).'],
+    ['m', 'Ricircolo nelle impostazioni', 'Le fasce a ricircolo spento non sono più scritte nel programma: si mettono in config.json → bollitore. Senza, quel calcolo si salta.'],
+    ['m', 'Registro più pulito', 'Un guasto che si ripete viene scritto una volta sola, non a ogni tentativo.'],
+    ['m', 'Date nei nomi dei file', 'Esportazioni e analisi con giorno-mese-anno.'],
+  ]},
   {v: '0.28.0', quando: '12 dicembre 2026', titolo: 'La fonte dei dati si sceglie', righe: [
     ['n', 'Fonti dei dati separate', 'Tutto ciò che dipende da dove arrivano i dati della pompa (lettura, comandi, impostazioni, avvisi, tempi) sta in una cartella a parte, una per fonte. Si sceglie con «fonte» nelle impostazioni generali di config.json. Per ora la fonte completa è SmartThings, e con quella il pannello si comporta come prima.'],
     ['n', 'Dato vero al posto della stima', 'Quando la fonte manda il calore prodotto, la mandata obiettivo o un contatore elettrico fitto, il pannello usa quelli; dove mancano continua a stimarli.'],
@@ -1707,7 +1715,8 @@ function statoImpostazioni(st) {
   const ok = (v, msg) => v ? pallino('si', 'OK') : pallino('bad', msg || 'Problema');
   return [
     ...(s ? [...(acc ? [riga(`${esc(s.nome)} · accesso`, acc)] : []),
-    riga(`${esc(s.nome)} · ultima lettura`, s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`)] : []),
+    riga(`${esc(s.nome)} · ${esc(s.lettura || 'ultima lettura')}`, s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`),
+    ...s.righe.map(r => riga(`${esc(s.nome)} · ${esc(r.et)}`, pallino(r.cls, esc(r.testo)) + (r.nota ? `${SEP}<small class="mut">${esc(r.nota)}</small>` : '')))] : []),
     riga('Netatmo · Smarther', !n.configurato ? pallino('no', 'non configurato') : n.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(n.messaggio)}</small>` : `${ok(n.ultimo_ok)}${SEP}<small class="mut">${fa(n.ultimo_ok)}</small>`),
     ...(st.fonte_dal ? [riga('Dati della pompa', `${esc(st.fonte_dal.nome)}${SEP}<small class="mut">dal ${dm(st.fonte_dal.ts)}</small>`)] : []),
     riga('Telegram', !t.abilitato ? pallino('off', 'spento') : t.problema ? pallino('bad', 'da configurare') + `${SEP}<small class="mut">${esc(t.problema)}</small>` : t.messaggio ? pallino('bad', 'ultimo invio fallito') + `${SEP}<small class="mut">${esc(t.messaggio)}</small>` : pallino('si', 'attivo') + (t.ultimo_ok ? `${SEP}<small class="mut">ultimo messaggio ${fa(t.ultimo_ok)}</small>` : '')),
