@@ -1144,6 +1144,11 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.30.0', quando: '13 dicembre 2026', titolo: 'Il diario dell’ESP32', righe: [
+    ['n', 'Diario dettagliato', 'Con la fonte ESP32 il Registro racconta tutto ciò che di strano arriva: dati recuperati, buchi, righe scartate, riavvii, memoria e Wi-Fi. Si spegne dalle impostazioni della fonte.'],
+    ['n', 'Dati persi in vista', 'Se la memoria dell’ESP32 si riempie e sovrascrive i dati più vecchi, il Registro lo scrive sempre.'],
+    ['s', 'Valori vecchi ripetuti', 'Dopo un’interruzione un valore superato poteva restare sullo schermo: ora l’ESP32 manda tutto in ordine di tempo.'],
+  ]},
   {v: '0.29.2', quando: '12 dicembre 2026', titolo: 'Con l’ESP32 si salva tutto', righe: [
     ['n', 'Storico completo', 'Con la fonte ESP32 ora si salvano anche pressioni, temperature del compressore, ventilatore, corrente, resistenze e gli altri valori letti dalla pompa. Non hanno ancora un grafico.'],
   ]},

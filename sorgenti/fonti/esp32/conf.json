@@ -100,7 +100,7 @@
     "FFFF": {"serie": "diag.esp_avvio"},
     "FFFE": {"serie": "diag.esp_memoria"},
     "FFFD": {"serie": "diag.esp_bus"},
-    "FFFC": {"serie": "diag.esp_wifi", "segno": true},
+    "FFFA": {"serie": "diag.esp_attesa"}, "FFFB": {"serie": "diag.esp_persi"}, "FFFC": {"serie": "diag.esp_wifi", "segno": true},
     "4093": {"serie": "fsv.2041"},
     "4094": {"serie": "fsv.2081"},
     "4095": {"serie": "fsv.2091"},
@@ -199,7 +199,7 @@
     "42EF": {"serie": "fsv.3083"},
     "42F0": {"serie": "fsv.5023", "scala": 0.1, "segno": true}
   },
-  "config": {"esp32": {"host": "127.0.0.1", "porta": 1883, "utente": "pdc", "password": ""}},
+  "config": {"esp32": {"host": "127.0.0.1", "porta": 1883, "utente": "pdc", "password": "", "diario": true}},
   "avvisi": {
     "esp_conn_rete": "Collegamento al server MQTT",
     "esp_conn_auth": "Accesso al server MQTT",
@@ -214,7 +214,7 @@
     "esp_conn_rete": "Server MQTT non raggiungibile"
   },
   "spiegano_silenzio": ["esp_offline", "esp_muto"],
-  "impostazioni": [{"id": "collegamenti", "tab": "collegamenti", "titolo": "ESP32 (pompa di calore)", "nota": "L'ESP32 manda i dati a un server MQTT (Mosquitto); il pannello li legge da li'.", "campi": [{"chiave": "esp32.host", "tipo": "testo", "et": "Indirizzo del server MQTT", "aiuto": "127.0.0.1 se sta sullo stesso computer del pannello."}, {"chiave": "esp32.porta", "tipo": "int", "et": "Porta", "aiuto": "", "min": 1, "max": 65535}, {"chiave": "esp32.utente", "tipo": "testo", "et": "Utente MQTT", "aiuto": ""}, {"chiave": "esp32.password", "tipo": "segreto", "et": "Password MQTT", "aiuto": ""}]}],
+  "impostazioni": [{"id": "collegamenti", "tab": "collegamenti", "titolo": "ESP32 (pompa di calore)", "nota": "L'ESP32 manda i dati a un server MQTT (Mosquitto); il pannello li legge da li'.", "campi": [{"chiave": "esp32.host", "tipo": "testo", "et": "Indirizzo del server MQTT", "aiuto": "127.0.0.1 se sta sullo stesso computer del pannello."}, {"chiave": "esp32.porta", "tipo": "int", "et": "Porta", "aiuto": "", "min": 1, "max": 65535}, {"chiave": "esp32.utente", "tipo": "testo", "et": "Utente MQTT", "aiuto": ""}, {"chiave": "esp32.password", "tipo": "segreto", "et": "Password MQTT", "aiuto": ""}, {"chiave": "esp32.diario", "tipo": "bool", "et": "Diario dettagliato", "aiuto": "Scrive nel Registro tutto ciò che di strano arriva dall'ESP32. Serve nei primi giorni."}]}],
   "dispositivi": {
     "sotto": "Samsung EHS · via ESP32",
     "solo_con_dato": true,

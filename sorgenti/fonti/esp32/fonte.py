@@ -10,6 +10,8 @@
 ESP = FONTI["esp32"]
 ARRETRATO = 300              # una riga piu' vecchia di cosi' e' un arretrato
 MESSAGGI_PER_PASSO = 50      # oltre, si va al giro dopo (il pannello resta reattivo mentre smaltisce gli arretrati)
+FUTURO = 120                 # tolleranza fra l'orologio dell'ESP e quello del pannello
+WIFI_DEBOLE = -75            # dBm
 _SERIE_ESP = [s for c in ESP["codici"].values() for s in ([c["serie"]] if isinstance(c["serie"], str) else c["serie"])
               if not s.startswith("diag.")]
 
@@ -27,18 +29,51 @@ def esp_converti(codice, grezzo):
     return [(s, f"{v:g}" if s.startswith("fsv.") else float(v)) for s in serie]
 
 
-def esp_righe(testo):
-    """Le righe valide di un messaggio dati: [(ora, codice, valore grezzo)]. Senza orario (ESP mai sincronizzato) si saltano."""
+def esp_righe(testo, scarta=lambda motivo, riga: None):
+    """Le righe valide di un messaggio dati: [(ora, dispositivo, codice, valore grezzo)]; le altre vanno a `scarta`."""
     out = []
     for riga in testo.splitlines():
         try:
             ora, dispositivo, codice, valore = riga.split(",")
             ora, valore = int(ora), int(valore)
         except ValueError:
+            scarta("riga non leggibile", riga)
             continue
-        if ora >= 1_000_000_000 and dispositivo in ESP["indirizzi"]:
-            out.append((ora, codice, valore))
+        if ora < 1_000_000_000:
+            scarta("riga senza orario (ESP mai sincronizzato)", riga)
+        elif dispositivo not in ESP["indirizzi"]:
+            scarta(f"dispositivo sconosciuto {dispositivo}", riga)
+        else:
+            out.append((ora, dispositivo, codice, valore))
     return out
+
+
+def _quando(ts):
+    return datetime.fromtimestamp(ts).strftime("%d-%m %H:%M:%S")
+
+
+class Diario:
+    """Le righe «ESP32 diario» del registro: di ogni caso la prima subito, le ripetizioni contate e riassunte ogni ora."""
+
+    def __init__(self):
+        self.acceso, self.casi, self.dal = True, {}, time.time()
+
+    def nota(self, caso, dettaglio=""):
+        if not self.acceso:
+            return
+        if caso in self.casi:
+            self.casi[caso] = [self.casi[caso][0] + 1, dettaglio]
+        else:
+            self.casi[caso] = [0, dettaglio]
+            log.info("ESP32 diario: %s%s", caso, f": {dettaglio}" if dettaglio else "")
+
+    def riassunto(self):
+        if time.time() - self.dal < 3600:
+            return
+        for caso, (volte, ultimo) in self.casi.items():
+            if volte:
+                log.info("ESP32 diario: %s: altre %d volte nell'ultima ora%s", caso, volte, f" (ultima: {ultimo})" if ultimo else "")
+        self.casi, self.dal = {}, time.time()
 
 
 def esp_testo(esadecimale):
@@ -56,8 +91,11 @@ class ServizioESP(Raccoglitore):
         super().__init__(app, ESP["sigla"])
         self.proc, self.errori_proc = None, ""
         self.coda = queue.Queue(maxsize=2000)
-        self.arretrati = 0
+        self.arretrati, self.giro = 0, None      # giro: [prima ora, ultima ora, ritardo massimo, inizio] degli arretrati
         self.avviato = None
+        self.diario = Diario()
+        self.viste, self.unita = {}, {}          # (codice, dispositivo) -> ultima (ora, valore); codice -> dispositivi che lo mandano
+        self.ultima_ora, self.ultimo_battito = 0, None
 
     def intervallo(self):
         return 1 if not self.coda.empty() else 5
@@ -83,6 +121,7 @@ class ServizioESP(Raccoglitore):
         try:
             self.proc.wait(timeout=ESP["attesa_avvio"])     # accesso rifiutato o server spento: esce subito
         except subprocess.TimeoutExpired:
+            self.diario.nota("collegato al server MQTT", f"{c['host']}:{c['porta']}")
             threading.Thread(target=self._leggi, args=(self.proc,), daemon=True, name="mqtt").start()
         else:
             self._leggi(self.proc)
@@ -108,6 +147,9 @@ class ServizioESP(Raccoglitore):
     def passo(self):
         self._controlla_collegamento()
         cambiati, prima = [], self.arretrati
+        self.diario.acceso = self.app.cfg.leggi()["esp32"]["diario"]
+        if self.coda.full():
+            self.diario.nota("coda dei messaggi piena: il pannello non sta dietro al server")
         for _ in range(MESSAGGI_PER_PASSO):
             try:
                 argomento, _, esadecimale = self.coda.get_nowait().strip().partition(" ")
@@ -115,6 +157,7 @@ class ServizioESP(Raccoglitore):
             except queue.Empty:
                 break
             except ValueError:
+                self.diario.nota("messaggio non decodificabile")
                 continue
             if argomento == ESP["argomenti"]["stato"]:
                 cambiati += self._stato_esp(testo.strip())
@@ -124,16 +167,22 @@ class ServizioESP(Raccoglitore):
                 cambiati += self._testo(argomento.rsplit("/", 1)[1], testo.strip())
         self._controlla_muto()
         if self.arretrati and self.arretrati == prima and self.coda.empty():     # smaltiti: una riga sola
-            log.info("ESP32: recuperati %d valori arretrati", self.arretrati)
-            self.arretrati = 0
+            dal, al, ritardo, inizio = self.giro
+            log.info("ESP32: recuperati %d valori arretrati (dal %s al %s, in ritardo fino a %d min, arrivati in %d s)",
+                     self.arretrati, _quando(dal), _quando(al), ritardo // 60, time.time() - inizio)
+            self.arretrati, self.giro = 0, None
+        self.diario.riassunto()
         return cambiati
 
     def _stato_esp(self, stato):
         if stato not in ("online", "offline"):
+            self.diario.nota("stato imprevisto", stato[:80])
             return []
         prima = self.app.db.ultimi_dict().get("pdc.salute")
         if not prima or prima[3] != stato:
             log.info("ESP32: %s", "collegato" if stato == "online" else "non collegato")
+        if prima and prima[3] == "offline" and stato == "online":
+            self.diario.nota("ESP di nuovo collegato", f"era scollegato da {int(time.time() - prima[1]) // 60} min")
         rec = Rec()
         rec.stati["pdc.salute"] = stato
         if stato == "offline":
@@ -145,7 +194,10 @@ class ServizioESP(Raccoglitore):
     def _testo(self, codice, esadecimale):
         serie, v = ESP["testi"].get(codice), esp_testo(esadecimale)
         if not serie or not v:
+            self.diario.nota(f"testo della pompa con codice sconosciuto o vuoto ({codice})", esadecimale[:80])
             return []
+        if v == esadecimale.strip().upper():
+            self.diario.nota(f"testo della pompa non leggibile ({codice})", v[:80])
         rec = Rec()
         rec.stati[serie] = v
         cambiati = self.app.db.salva(rec, int(time.time()))
@@ -156,8 +208,12 @@ class ServizioESP(Raccoglitore):
     def _dati(self, testo):
         """Un messaggio: le righe si salvano istante per istante, col loro orario (anche quelle arretrate)."""
         istanti = {}
-        for ora, codice, grezzo in esp_righe(testo):
+        righe = esp_righe(testo, self.diario.nota)
+        if not righe:
+            self.diario.nota("messaggio dati senza righe valide", testo[:80])
+        for ora, dispositivo, codice, grezzo in righe:
             istanti.setdefault(ora, []).append((codice, grezzo))
+            self._controlla_riga(ora, dispositivo, codice, grezzo)
         cambiati = []
         for ora in sorted(istanti):
             rec, battito = Rec(), False
@@ -169,12 +225,50 @@ class ServizioESP(Raccoglitore):
                         rec.stati[serie] = v
                     else:
                         rec.agg_num(serie, ora, v)
-            if ora < time.time() - ARRETRATO:
+            self._controlla_tempo(ora, battito)
+            ritardo = time.time() - ora
+            if ritardo > ARRETRATO:
                 self.arretrati += len(istanti[ora])
+                dal, al, massimo, inizio = self.giro or (ora, ora, ritardo, time.time())
+                self.giro = [min(dal, ora), max(al, ora), max(massimo, ritardo), inizio]
             cambiati += self.app.db.salva(rec, ora)
             if battito:
                 cambiati += self._riporta(ora)
         return cambiati
+
+    def _controlla_riga(self, ora, dispositivo, codice, grezzo):
+        c = ESP["codici"].get(codice)
+        if not c:
+            self.diario.nota(f"codice sconosciuto {codice}", f"dispositivo {dispositivo}, valore {grezzo}")
+            return
+        if grezzo > c.get("massimo", grezzo):
+            self.diario.nota(f"valore oltre il limite, scartato ({codice})", str(grezzo))
+        unita = self.unita.setdefault(codice, set())
+        unita.add(dispositivo)
+        if len(unita) > 1:
+            self.diario.nota(f"il codice {codice} arriva da due unita'", ", ".join(sorted(unita)))
+        prima = self.viste.get((codice, dispositivo))
+        if prima and prima[0] == ora:
+            self.diario.nota("riga doppia" if prima[1] == grezzo else "due valori diversi per lo stesso istante",
+                             f"codice {codice} alle {_quando(ora)}: {prima[1]} e {grezzo}")
+        self.viste[(codice, dispositivo)] = (ora, grezzo)
+
+    def _controlla_tempo(self, ora, battito):
+        """Ordine, orologio e buchi: l'ESP manda tutto in ordine di tempo, anche gli arretrati."""
+        if ora > time.time() + FUTURO:
+            self.diario.nota("orario nel futuro", _quando(ora))
+        if ora < self.ultima_ora:
+            self.diario.nota("righe fuori ordine", f"del {_quando(ora)} dopo quelle del {_quando(self.ultima_ora)}")
+        self.ultima_ora = max(self.ultima_ora, ora)
+        if not battito:
+            return
+        if self.ultimo_battito is None:
+            r = self.app.db.ultimi_dict().get("diag.esp_bus")
+            self.ultimo_battito = r[1] if r else ora
+        if ora - self.ultimo_battito > ESP["muto_dopo"]:
+            self.diario.nota("buco nei dati della pompa",
+                             f"dal {_quando(self.ultimo_battito)} al {_quando(ora)} ({(ora - self.ultimo_battito) // 60} min)")
+        self.ultimo_battito = max(self.ultimo_battito, ora)
 
     def _riporta(self, ora):
         """Al battito: i valori fermi si riscrivono all'istante `ora` (l'ultimo noto fino ad allora)."""
@@ -202,11 +296,19 @@ class ServizioESP(Raccoglitore):
 
     def _annota(self, serie, v):
         """Le righe del registro per le cose che interessano: riavvii, memoria, errori della pompa."""
-        if serie not in ("diag.esp_avvio", "diag.esp_memoria", "pdc.errore"):
+        if serie not in ("diag.esp_avvio", "diag.esp_memoria", "diag.esp_attesa", "diag.esp_persi", "diag.esp_wifi", "pdc.errore"):
             return
         r = self.app.db.ultimi_dict().get(serie)
         prima = None if not r else r[3] if serie == "pdc.errore" else r[2]
-        if serie == "diag.esp_avvio" and v != prima:
+        if serie == "diag.esp_persi" and v and v != prima:      # dati persi davvero: si scrive anche col diario spento
+            log.warning("ESP32: memoria piena, %d righe sovrascritte prima di arrivare", v)
+        elif serie == "diag.esp_attesa" and bool(v) != bool(prima):
+            self.diario.nota("l'ESP ha righe da parte in memoria" if v else "memoria dell'ESP svuotata", f"{v:.0f} righe" if v else "")
+        elif serie == "diag.esp_wifi" and v < WIFI_DEBOLE:
+            self.diario.nota("segnale Wi-Fi debole", f"{v:.0f} dBm")
+        elif serie == "diag.esp_memoria" and v >= ESP["memoria_minima"] and prima is not None and v < prima:
+            self.diario.nota("nuovo minimo di memoria libera dell'ESP", f"{v:.0f} byte")
+        elif serie == "diag.esp_avvio" and v != prima:
             log.info("ESP32: avviato (accensione numero %d)", v)
         elif serie == "diag.esp_memoria" and v < ESP["memoria_minima"] and (prima is None or v < prima):
             log.warning("ESP32: memoria libera scesa a %d byte", v)
