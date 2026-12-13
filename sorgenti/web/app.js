@@ -1144,6 +1144,9 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.29.2', quando: '12 dicembre 2026', titolo: 'Con l’ESP32 si salva tutto', righe: [
+    ['n', 'Storico completo', 'Con la fonte ESP32 ora si salvano anche pressioni, temperature del compressore, ventilatore, corrente, resistenze e gli altri valori letti dalla pompa. Non hanno ancora un grafico.'],
+  ]},
   {v: '0.29.1', quando: '12 dicembre 2026', titolo: 'Torna il viola', righe: [
     ['s', 'Scheda Casa', 'Con la 0.29.0 la barra viola in alto era sparita e il grafico era diventato bianco.'],
   ]},

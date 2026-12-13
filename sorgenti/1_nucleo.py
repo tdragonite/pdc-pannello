@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.29.1"
+VERSIONE = "0.29.2"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -79,7 +79,7 @@ log = logging.getLogger("pdc")
 FONTI = {}
 
 # le serie che vengono dalla pompa: quelle piu' vecchie dell'ultimo cambio di fonte non sono «di adesso»
-SERIE_POMPA = ("acs.", "risc.", "pot.", "en.", "ciclo.", "pdc.", "info.pdc.", "fsv.")
+SERIE_POMPA = ("acs.", "risc.", "pot.", "en.", "ciclo.", "pdc.", "info.pdc.", "fsv.", "bus.")
 
 
 def fonte_predefinita():

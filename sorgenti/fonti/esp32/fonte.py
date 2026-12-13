@@ -17,7 +17,7 @@ _SERIE_ESP = [s for c in ESP["codici"].values() for s in ([c["serie"]] if isinst
 def esp_converti(codice, grezzo):
     """(serie, valore) per ogni serie del codice: valore e' un numero, oppure un testo per gli stati e le FSV."""
     c = ESP["codici"].get(codice)
-    if not c:
+    if not c or grezzo > c.get("massimo", grezzo):
         return []
     v = grezzo - 65536 if c.get("segno") and 32767 < grezzo <= 65535 else grezzo
     v = round(v * c.get("scala", 1), 3)

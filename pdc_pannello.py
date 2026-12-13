@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.29.1"
+VERSIONE = "0.29.2"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -79,7 +79,7 @@ log = logging.getLogger("pdc")
 FONTI = {}
 
 # le serie che vengono dalla pompa: quelle piu' vecchie dell'ultimo cambio di fonte non sono «di adesso»
-SERIE_POMPA = ("acs.", "risc.", "pot.", "en.", "ciclo.", "pdc.", "info.pdc.", "fsv.")
+SERIE_POMPA = ("acs.", "risc.", "pot.", "en.", "ciclo.", "pdc.", "info.pdc.", "fsv.", "bus.")
 
 
 def fonte_predefinita():
@@ -1303,9 +1303,10 @@ FONTI['esp32'] = {'nome': 'ESP32',
             'risc.mandata_obiettivo'],
  '_nota_tempi': 'Da confermare coi dati veri.',
  'tempi': {'passo': 60, 'campione': 10, 'buco': 300, 'intervallo': 60},
- '_nota_codici': 'Codice NASA -> serie del pannello (valore = grezzo, con segno a 16 bit se «segno», per «scala»). Da '
-                 "confermare coi dati veri: scale, 0x8416 (o 0x8414) per l'energia, 0x427F (o 0x4247) per la mandata "
-                 'obiettivo.',
+ '_nota_codici': 'Codice NASA -> serie del pannello (valore = grezzo, con segno a 16 bit se «segno», per «scala»; '
+                 'sopra «massimo» si scarta). Le serie bus.* si salvano per lo storico, il pannello non le usa ancora. '
+                 "Da confermare coi dati veri: scale, 0x8416 (o 0x8414) per l'energia, 0x427F (o 0x4247) per la "
+                 'mandata obiettivo.',
  'indirizzi': ['00', '10', '20'],
  'battito': 'FFFD',
  'muto_dopo': 300,
@@ -1348,6 +1349,58 @@ FONTI['esp32'] = {'nome': 'ESP32',
             '4066': {'serie': 'pdc.modo', 'valori': {'0': 'eco', '1': 'std', '2': 'power', '3': 'force'}},
             '406F': {'serie': 'pdc.riferimento_temp', 'valori': {'0': 'indoor', '1': 'water'}},
             '8235': {'serie': 'pdc.errore', 'valori': {}},
+            '42D8': {'serie': 'bus.acqua_uscita_zona1', 'scala': 0.1, 'segno': True},
+            '42D9': {'serie': 'bus.acqua_uscita_zona2', 'scala': 0.1, 'segno': True},
+            '42D4': {'serie': 'bus.ambiente_zona2', 'scala': 0.1, 'segno': True},
+            '42D7': {'serie': 'bus.mandata_impostata_zona2', 'scala': 0.1, 'segno': True},
+            '4201': {'serie': 'bus.zona1_richiesta', 'scala': 0.1, 'segno': True},
+            '42D6': {'serie': 'bus.zona2_richiesta', 'scala': 0.1, 'segno': True},
+            '4248': {'serie': 'bus.curva_4248', 'scala': 0.1, 'segno': True},
+            '4203': {'serie': 'bus.ambiente', 'scala': 0.1, 'segno': True},
+            '4202': {'serie': 'bus.acs_fino_a', 'scala': 0.1, 'segno': True},
+            '4204': {'serie': 'bus.acqua_uscita_tw2', 'scala': 0.1, 'segno': True},
+            '8280': {'serie': 'bus.compressore_testa', 'scala': 0.1, 'segno': True},
+            '8210': {'serie': 'bus.compressore_olio', 'scala': 0.1, 'segno': True},
+            '82DF': {'serie': 'bus.esterna_acqua_ingresso', 'scala': 0.1, 'segno': True},
+            '82E0': {'serie': 'bus.esterna_acqua_uscita', 'scala': 0.1, 'segno': True},
+            '8218': {'serie': 'bus.scambiatore_esterno_uscita', 'scala': 0.1, 'segno': True},
+            '829F': {'serie': 'bus.condensazione', 'scala': 0.1, 'segno': True},
+            '4426': {'serie': 'bus.calore_minuto', 'segno': True},
+            '8206': {'serie': 'bus.alta_pressione', 'scala': 9.80665},
+            '8208': {'serie': 'bus.bassa_pressione', 'scala': 9.80665},
+            '8413': {'serie': 'bus.consumo_ora'},
+            '8414': {'serie': 'bus.energia_totale_8414'},
+            '4284': {'serie': 'bus.consumo_interna'},
+            '4211': {'serie': 'bus.capacita_richiesta', 'scala': 0.11627906976744186, 'massimo': 32766},
+            '4212': {'serie': 'bus.capacita_assoluta', 'scala': 0.11627906976744186, 'massimo': 32766},
+            '24FC': {'serie': 'bus.tensione'},
+            '8217': {'serie': 'bus.corrente', 'scala': 0.1},
+            '823D': {'serie': 'bus.ventilatore'},
+            '8229': {'serie': 'bus.valvola_espansione'},
+            '8405': {'serie': 'bus.compressore_ore'},
+            '4424': {'serie': 'bus.accensione_ore', 'scala': 0.016666666666666666},
+            '4028': {'serie': 'bus.termo_on', 'valori': {'0': 'off', '1': 'on'}},
+            '406C': {'serie': 'bus.resistenza_backup', 'valori': {'0': 'off', '1': 'on'}},
+            '406E': {'serie': 'bus.silenzioso', 'valori': {'0': 'off', '1': 'on'}},
+            '4046': {'serie': 'bus.silenzioso_interna', 'valori': {'0': 'off', '1': 'on'}},
+            '4119': {'serie': 'bus.zona1_accesa', 'valori': {'0': 'off', '1': 'on'}},
+            '411E': {'serie': 'bus.zona2_accesa', 'valori': {'0': 'off', '1': 'on'}},
+            '406A': {'serie': 'bus.termostato_zona2', 'valori': {'0': 'off', '1': 'on'}},
+            '4069': {'serie': 'bus.richiesta_calore', 'valori': {'0': 'off', '1': 'on'}},
+            '4089': {'serie': 'bus.pompa_acqua', 'valori': {'0': 'off', '1': 'on'}},
+            '80D7': {'serie': 'bus.riscaldatore_scambiatore', 'valori': {'0': 'off', '1': 'on'}},
+            '803B': {'serie': 'bus.flussostato', 'valori': {'0': 'off', '1': 'on'}},
+            '801A': {'serie': 'bus.valvola_4_vie', 'valori': {'0': 'off', '1': 'on'}},
+            '8013': {'serie': 'bus.riscaldatore_carter', 'valori': {'0': 'off', '1': 'on'}},
+            '8016': {'serie': 'bus.riscaldatore_accumulatore', 'valori': {'0': 'off', '1': 'on'}},
+            '80AF': {'serie': 'bus.riscaldatore_base', 'valori': {'0': 'off', '1': 'on'}},
+            '8010': {'serie': 'bus.compressore_acceso', 'valori': {'0': 'off', '1': 'on'}},
+            '4002': {'serie': 'bus.modo_reale', 'valori': {}},
+            '8247': {'serie': 'bus.sbrinamento_fase', 'valori': {}},
+            '8248': {'serie': 'bus.avvio_sicurezza', 'valori': {}},
+            '8001': {'serie': 'bus.esterna_funzionamento', 'valori': {}},
+            '8003': {'serie': 'bus.esterna_attivita', 'valori': {}},
+            '8061': {'serie': 'bus.esterna_sbrinamento', 'valori': {}},
             'FFFF': {'serie': 'diag.esp_avvio'},
             'FFFE': {'serie': 'diag.esp_memoria'},
             'FFFD': {'serie': 'diag.esp_bus'},
@@ -1501,7 +1554,7 @@ _SERIE_ESP = [s for c in ESP["codici"].values() for s in ([c["serie"]] if isinst
 def esp_converti(codice, grezzo):
     """(serie, valore) per ogni serie del codice: valore e' un numero, oppure un testo per gli stati e le FSV."""
     c = ESP["codici"].get(codice)
-    if not c:
+    if not c or grezzo > c.get("massimo", grezzo):
         return []
     v = grezzo - 65536 if c.get("segno") and 32767 < grezzo <= 65535 else grezzo
     v = round(v * c.get("scala", 1), 3)
@@ -4404,6 +4457,9 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.29.2', quando: '12 dicembre 2026', titolo: 'Con l’ESP32 si salva tutto', righe: [
+    ['n', 'Storico completo', 'Con la fonte ESP32 ora si salvano anche pressioni, temperature del compressore, ventilatore, corrente, resistenze e gli altri valori letti dalla pompa. Non hanno ancora un grafico.'],
+  ]},
   {v: '0.29.1', quando: '12 dicembre 2026', titolo: 'Torna il viola', righe: [
     ['s', 'Scheda Casa', 'Con la 0.29.0 la barra viola in alto era sparita e il grafico era diventato bianco.'],
   ]},
