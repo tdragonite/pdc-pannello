@@ -775,14 +775,6 @@ class Raccoglitore(threading.Thread):
         self.sveglia = threading.Event()  # "rileggi subito" (dopo un comando)
         self.errori = 0
         self.stato = {"ultimo_ok": None, "ultimo_errore": None, "messaggio": None}
-        self.conto = {"dal": time.time(), "ok": 0, "errori": 0, "cambiati": 0}     # per il riassunto orario nel registro
-
-    def _riassunto(self):
-        """Una riga all'ora nel registro: basta a vedere se una fonte legge poco, fallisce spesso o ha smesso di cambiare."""
-        c = self.conto
-        if time.time() - c["dal"] >= 3600:
-            log.info("%s: nell'ultima ora %d letture riuscite, %d fallite, %d valori cambiati", NOMI[self.sigla], c["ok"], c["errori"], c["cambiati"])
-            self.conto = {"dal": time.time(), "ok": 0, "errori": 0, "cambiati": 0}
 
     def intervallo(self):
         raise NotImplementedError
@@ -798,8 +790,6 @@ class Raccoglitore(threading.Thread):
             if self.stato["messaggio"]:
                 log.info("%s: di nuovo regolare", NOMI[s])
             self.errori = 0
-            self.conto["ok"] += 1
-            self.conto["cambiati"] += len(cambiati or ())
             self.stato.update(ultimo_ok=int(time.time()), messaggio=None)
             ev.chiudi_prefisso(f"{s}_conn_")
             ev.chiudi(f"{s}_config")
@@ -838,9 +828,6 @@ class Raccoglitore(threading.Thread):
                 log.exception("errore grave in %s (il database e' scrivibile?); riprovo tra poco", NOMI[self.sigla])
                 self.stato.update(ultimo_errore=int(time.time()), messaggio="Errore grave: controlla spazio su disco e registro")
                 attesa = 120
-            if self.stato["messaggio"]:
-                self.conto["errori"] += 1
-            self._riassunto()
             fine = time.time() + attesa
             while not self.fermo.is_set() and not self.sveglia.is_set() and time.time() < fine:
                 self.fermo.wait(1)
@@ -4570,6 +4557,7 @@ const CHANGELOG = [
     ['n', 'Diario dettagliato', 'Con la fonte ESP32 il Registro racconta tutto ciò che di strano arriva: dati recuperati, buchi, righe scartate, riavvii, memoria e Wi-Fi. Si spegne dalle impostazioni della fonte.'],
     ['n', 'Dati persi in vista', 'Se la memoria dell’ESP32 si riempie e sovrascrive i dati più vecchi, il Registro lo scrive sempre.'],
     ['s', 'Valori vecchi ripetuti', 'Dopo un’interruzione un valore superato poteva restare sullo schermo: ora l’ESP32 manda tutto in ordine di tempo.'],
+    ['m', 'Registro più corto', 'Tolta la riga oraria con le letture riuscite, fallite e i valori cambiati di ogni fonte. Guasti, ripristini e dati che smettono di arrivare si scrivono come prima.'],
   ]},
   {v: '0.29.2', quando: '12 dicembre 2026', titolo: 'Con l’ESP32 si salva tutto', righe: [
     ['n', 'Storico completo', 'Con la fonte ESP32 ora si salvano anche pressioni, temperature del compressore, ventilatore, corrente, resistenze e gli altri valori letti dalla pompa. Non hanno ancora un grafico.'],
