@@ -714,7 +714,7 @@ class Sentinella(threading.Thread):
         righe_notte = self._notte_righe(ora)
         if righe_notte:
             anom += "\n\n🌙 <b>Di notte</b>\n" + righe_notte
-        extra = {"energia": num_it(g["el_casa"] + g["el_acs"] + g["el_riposo"]), "cop": ("~" if cop_approssimato(g["dt_casa"], g["dt_acs"]) else "") + num_it(g["cop"], 2) if g["cop"] else "—",
+        extra = {"energia": num_it(el_totale(g)), "cop": ("~" if cop_approssimato(g["dt_casa"], g["dt_acs"]) else "") + num_it(g["cop"], 2) if g["cop"] else "—",
                  "ore_casa": num_it(g["min_casa"] / 60), "ore_acs": num_it(g["min_acs"] / 60), "cicli": e["cicli"]["casa"]["n"],
                  "casa_min": num_it(min(casa)) if casa else "—", "casa_max": num_it(max(casa)) if casa else "—",
                  "esterna": num_it(sum(est) / len(est)) if est else "—", "anomalie": anom,

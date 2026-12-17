@@ -30,8 +30,9 @@ const ICONE = {
   changelog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>',
   esci: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>',
 };
-const COL = {casa: '#ff6b57', acs: '#4da3ff', riposo: '#3a4558', nodati: 'url(#tratti)'};
-const NOMI = {casa: 'Riscaldamento casa', acs: 'Acqua calda', riposo: 'Riposo', nodati: 'Nessun dato'};
+const COL = {casa: '#ff6b57', acs: '#4da3ff', sbr: '#f2c94c', riposo: '#3a4558', nodati: 'url(#tratti)'};
+const NOMI_BREVI = {casa: 'Risc.', acs: 'Acqua', sbr: 'Sbrin.', riposo: 'Riposo', nodati: 'Nessun dato'};
+const NOMI = {casa: 'Riscaldamento casa', acs: 'Acqua calda', sbr: 'Sbrinamento', riposo: 'Riposo', nodati: 'Nessun dato'};
 const FIN_PATH = 'M-3.2 -4.7H3.2V4.7H-3.2zM-3.2 -4.7L-7.2 -5.8V5.8L-3.2 4.7M-7.2 0H-3.2M3.2 -4.7L7.2 -5.8V5.8L3.2 4.7M7.2 0H3.2';   // disegno della finestrella (icona nei grafici e nei riquadri)
 
 const leggiHash = () => location.hash.replace('#/', '').split('/');     // «#/impostazioni/avvisi» -> ['impostazioni', 'avvisi']
@@ -143,7 +144,7 @@ function scheletro() {
     <div class="ch"><h2>Modo di funzionamento</h2><div class="riep" id="tl-riep"></div></div>
     <div class="tlw" id="tlw"><div id="tl"></div><div class="tip" id="tip" hidden></div></div>
     <div class="assi" id="assi"></div>
-    <div class="legenda">${['casa', 'acs', 'riposo', 'nodati'].map(m => `<span><i style="background:${m === 'nodati' ? '#2a3547' : COL[m]}"></i>${NOMI[m]}</span>`).join('')}</div>
+    <div class="legenda" id="tl-leg"></div>
   </article>
   <div class="grid2">
     <div class="colonna">
@@ -204,7 +205,7 @@ function disegna() {
     : e.umidita != null ? `<span class="um-n" title="Umidità dell'aria esterna (stazione meteo vicina)">Umidità <b>${num(e.umidita, 0)}%</b></span>` : '');   // l'avviso, quando c'è, prende il posto dell'umidità
 
   set('w-t', num(w.kwh, w.kwh != null && w.kwh < 10 ? 2 : 1)); set('w-per', periodo(d)); set('w-pw', w.potenza_w == null ? '—' : num(w.potenza_w, 0) + ' W');
-  { const e = document.getElementById('w-eur-s'); if (e) { e.hidden = !(w.prezzo_kwh > 0 && w.kwh != null); set('w-eur', w.kwh != null ? euro(w.kwh * w.prezzo_kwh) : '—'); const dt = w.dettaglio; e.title = dt ? `Riscaldamento ${euro(dt.casa)} · Acqua calda ${euro(dt.acs)} · Standby ${euro(dt.riposo)}` : ''; } }
+  { const e = document.getElementById('w-eur-s'); if (e) { e.hidden = !(w.prezzo_kwh > 0 && w.kwh != null); set('w-eur', w.kwh != null ? euro(w.kwh * w.prezzo_kwh) : '—'); const dt = w.dettaglio; e.title = dt ? `Riscaldamento ${euro(dt.casa)} · Acqua calda ${euro(dt.acs)} · Sbrinamento ${euro(dt.sbr)} · Standby ${euro(dt.riposo)}` : ''; } }
   badge('w-b', 'Consumo', 'tema', 'Energia elettrica consumata dalla pompa nel periodo scelto');
   html('w-sp', spark(w.spark));
 
@@ -232,10 +233,14 @@ function timeline(m, da, a) {
   const f = span > 36 * 3600 ? dm : hhmm;
   html('assi', [0, 1, 2, 3, 4, 5].map(i => `<span>${f(da + span * i / 5)}</span>`).join(''));
   const mi = m.minuti, parti = [];
-  if (mi.casa) parti.push(`<span><b style="color:var(--casa)">${durata(mi.casa)}</b> riscaldamento</span>`);
-  if (mi.acs) parti.push(`<span><b style="color:var(--acs)">${durata(mi.acs)}</b> acqua calda</span>`);
+  if (mi.casa) parti.push(`<span><b style="color:var(--casa)">${durata(mi.casa)}</b> risc.</span>`);
+  if (mi.acs) parti.push(`<span><b style="color:var(--acs)">${durata(mi.acs)}</b> acqua</span>`);
+  if (mi.sbr) parti.push(`<span><b style="color:var(--sbr)">${durata(mi.sbr)}</b> sbrin.</span>`);
   parti.push(`<span><b>${durata(mi.riposo)}</b> riposo</span>`);
   html('tl-riep', parti.join(''));
+  const pres = new Set(m.segmenti.map(s => s[2]));   // «Sbrin.» e «Nessun dato» solo se compaiono nella barra: cosi' la legenda sta su una riga anche su iPhone
+  html('tl-leg', ['casa', 'acs', 'sbr', 'riposo', 'nodati'].filter(k => pres.has(k) || k === 'casa' || k === 'acs' || k === 'riposo')
+    .map(k => `<span><i style="background:${k === 'nodati' ? '#2a3547' : COL[k]}"></i>${NOMI_BREVI[k]}</span>`).join(''));
   const w = $('#tlw');
   w._m = {m, da, span};
 }
@@ -462,7 +467,7 @@ function stato() {
 }
 
 // ---------- grafici (Analisi) ----------
-const COLS = {casa: COL.casa, acs: COL.acs, fin: '#3ddc97', est: '#34d3b0', en: '#ffb547', amb: '#a78bfa', ritorno: '#f59ac7', umid: '#7dd3fc'};
+const COLS = {casa: COL.casa, acs: COL.acs, sbr: COL.sbr, fin: '#3ddc97', est: '#34d3b0', en: '#ffb547', amb: '#a78bfa', ritorno: '#f59ac7', umid: '#7dd3fc'};
 const tz = () => -new Date().getTimezoneOffset() * 60;
 
 function scalaNice(lo, hi, nmax = 4) {
@@ -556,6 +561,7 @@ function scheletroAnalisi() {
     <ul class="nota-cv lun"><li><i class="in"></i><span>Le zone colorate dietro le linee indicano quando la PdC scalda la casa (rosso) o l'acqua (blu); le righe oblique grigie, i periodi senza dati.</span></li>
       <li><i class="in"></i><span>Fascia verde nel grafico della temperatura ambiente: una finestra aperta. Piena = confermata da te; tenue con i bordi tratteggiati = da confermare (da computer, toccando l’iconcina).</span></li>
       <li><i class="in"></i><span>Tocca o passa il mouse su un grafico per leggere i valori: i grafici sono sincronizzati.</span></li>
+      <li class="pc"><i class="in"></i><span>Su computer: pizzica sul trackpad per ingrandire il tempo, scorri con due dita in orizzontale per spostarti, doppio clic per tornare alla vista intera.</span></li>
       <li class="tt"><i class="in"></i><span>Su telefono: pizzica con due dita per ingrandire il tempo, trascina con un dito per spostarti, doppio tocco per tornare alla vista intera.</span></li></ul>`;
 }
 
@@ -567,6 +573,7 @@ function vistaZoom(o) {
   return {...o, pieno: o, da: z.da, a: z.a, grafici: o.grafici.map(g => ({...g, linee: g.linee.map(l => ({...l, punti: l.punti.filter(p => p[0] >= z.da - m && p[0] <= z.a + m)}))}))};
 }
 function disegnaAnalisi(p) {
+  if (gesto) return;   // durante il pizzico non si ricostruisce niente (vedi zoomaGesto)
   const d = vistaZoom(p.pieno || p); S.dati = d;
   timeline(d.modi, d.da, d.a);
   const box = $('#grafici');
@@ -788,9 +795,8 @@ const vuotoEf = (u, n = 1) => !tipici(EF.d) ? '' : ` <b style="visibility:hidden
 function legEf(k, i) {
   const d = EF.d, on = i != null, sp = (st, nome, v, ph) => `<span><i ${st}></i>${nome}${on ? v : ph}</span>`;
   if (k === 'en') {
-    const g = on ? d.giorni[i] : {}, tp = tipici(d), t = on && tp ? tp[g.giorno] : null, u = x => tp ? '' : x;   // l'unita' solo sull'ultimo valore: la legenda sta su una riga anche su iPhone
-    return sp('style="background:var(--casa)"', 'Risc.', vEf(g.el_casa, ''), vuotoEf('')) + sp('style="background:var(--acs)"', 'Acqua', vEf(g.el_acs, ''), vuotoEf('')) +
-      sp('style="background:#3a4558"', 'Standby', vEf(g.el_riposo, u('kWh')), vuotoEf(u('kWh'))) +
+    const g = on ? d.giorni[i] : {}, tp = tipici(d), t = on && tp ? tp[g.giorno] : null;   // i valori dei 4 segmenti li dice l'etichetta sul grafico: cosi' la legenda sta su una riga anche su iPhone
+    return sp('style="background:var(--casa)"', 'Risc.', '', '') + sp('style="background:var(--acs)"', 'Acqua', '', '') + sp('style="background:var(--sbr)"', 'Sbrin.', '', '') + sp('style="background:#3a4558"', 'Standby', '', '') +
       (tp ? sp('class="tp"', 'Tipico', vEf(t && t.el, 'kWh'), vuotoEf('kWh')) + '<span><i class="an"></i>Sopra il normale</span>' : '');
   }
   if (k === 'cop') {
@@ -890,6 +896,17 @@ function zoomaGiu(e) {
     togliCursore();
   }
 }
+// finestra di tempo [da, a] larga `span`, con l'istante `tc` sotto la frazione `f` del grafico (comune a dita, trackpad e rotella)
+function calcolaZoom(span, tc, f) {
+  const o = S.dati.pieno || S.dati, pieno = o.a - o.da, minimo = Math.max(900, (o.passo || 60) * 8);
+  span = Math.min(pieno, Math.max(minimo, span));
+  const da = Math.min(o.a - span, Math.max(o.da, tc - f * span));
+  return {span, zoom: span >= pieno * 0.98 ? null : {da: Math.round(da), a: Math.round(da + span)}};
+}
+function impostaZoom(span, tc, f) {
+  S.zoom = calcolaZoom(span, tc, f).zoom;
+  if (!zoomaMuovi.rid) zoomaMuovi.rid = requestAnimationFrame(() => { zoomaMuovi.rid = 0; disegna(); });
+}
 function zoomaMuovi(e) {
   const p = dita.get(e.pointerId); if (!p) return false;
   p.x = e.clientX; p.y = e.clientY;
@@ -907,14 +924,39 @@ function zoomaMuovi(e) {
     return true;
   }
   if (!pizzico || dita.size < 2) return false;
-  const [a, b] = [...dita.values()], o = S.dati.pieno || S.dati, pieno = o.a - o.da;
-  const minimo = Math.max(900, (o.passo || 60) * 8), dist = Math.max(30, Math.abs(a.x - b.x));
-  const span = Math.min(pieno, Math.max(minimo, pizzico.span0 * pizzico.dist0 / dist));
-  const da = Math.min(o.a - span, Math.max(o.da, pizzico.tc - unita(fraz(pizzico.el, (a.x + b.x) / 2)) * span));
-  S.zoom = span >= pieno * 0.98 ? null : {da: Math.round(da), a: Math.round(da + span)};
+  const [a, b] = [...dita.values()], dist = Math.max(30, Math.abs(a.x - b.x));
+  impostaZoom(pizzico.span0 * pizzico.dist0 / dist, pizzico.tc, unita(fraz(pizzico.el, (a.x + b.x) / 2)));
   mossoPizzico = true;
-  if (!zoomaMuovi.rid) zoomaMuovi.rid = requestAnimationFrame(() => { zoomaMuovi.rid = 0; disegna(); });
   return true;
+}
+// Mac: pizzico sul trackpad = rotella con Ctrl (Chrome) o gesture* (Safari); due dita in orizzontale = sposta; doppio clic = vista intera
+function sulGrafico(e) { return S.pagina === 'analisi' && S.dati && e.target.closest && e.target.closest('#grafici, #tlw'); }
+function zoomaRuota(e) {
+  const el = sulGrafico(e); if (!el) return;
+  const v = S.dati, span = v.a - v.da;
+  if (e.ctrlKey) { e.preventDefault(); const f = unita(fraz(el, e.clientX)); impostaZoom(span * Math.exp(e.deltaY * 0.015), v.da + f * span, f); }
+  else if (S.zoom && Math.abs(e.deltaX) > Math.abs(e.deltaY)) { e.preventDefault(); impostaZoom(span, v.da + e.deltaX / (el.clientWidth || 600) * span, 0); }
+}
+// Safari (pizzico sul trackpad): gli eventi gesture* vanno all'elemento sotto le dita, e disegna() ricostruisce i grafici: se lo facessimo a ogni passo
+// quell'elemento sparirebbe e Safari smetterebbe di mandare il gesto (ogni pizzico = un solo scatto minuscolo). Quindi durante il gesto si stira solo
+// l'immagine (anteprima CSS) e il vero ridisegno si fa alla fine (gestureend).
+let gesto = null;
+const anteprimaZoom = s => document.querySelectorAll('#grafici .grw, #tl').forEach(x => { x.style.transformOrigin = gesto ? `${gesto.f * 100}% 50%` : ''; x.style.transform = s == null ? '' : `scaleX(${s})`; });
+function zoomaGesto(e) {
+  const el = sulGrafico(e) || (gesto && e.type !== 'gesturestart' ? gesto.el : null); if (!el || dita.size) return;   // con le dita sullo schermo comanda il pizzico del telefono
+  e.preventDefault();
+  if (e.type === 'gesturestart') {
+    const v = S.dati, f = unita(fraz(el, e.clientX));
+    gesto = {span: v.a - v.da, tc: v.da + f * (v.a - v.da), f, el, fin: null};
+    document.body.classList.add('gesto'); togliCursore();
+  } else if (gesto && e.type === 'gesturechange') {
+    gesto.fin = calcolaZoom(gesto.span / Math.max(0.1, e.scale), gesto.tc, gesto.f);
+    anteprimaZoom(gesto.span / gesto.fin.span);
+  } else if (gesto && e.type === 'gestureend') {
+    const g = gesto; gesto = null;
+    if (g.fin) { S.zoom = g.fin.zoom; if (!zoomaMuovi.rid) zoomaMuovi.rid = requestAnimationFrame(() => { zoomaMuovi.rid = 0; disegna(); }); }
+    requestAnimationFrame(() => { anteprimaZoom(null); document.body.classList.remove('gesto'); });   // dopo il ridisegno (stesso frame, callback successiva)
+  }
 }
 function zoomaSu(e) {
   const p = dita.get(e.pointerId); if (!p) return;
@@ -1144,6 +1186,17 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.30.3', quando: '17 dicembre 2026', titolo: 'Legenda dei modi su una riga', righe: [
+    ['s', 'Zoom da trackpad molto più veloce', 'In Safari il pizzico faceva un solo scatto minuscolo a ogni gesto, perché il grafico veniva ridisegnato a metà del gesto. Ora durante il pizzico il grafico si ingrandisce in anteprima e il ridisegno vero arriva a fine gesto.'],
+    ['s', 'Legenda sotto la barra', 'Nomi corti, e «Sbrinamento» e «Nessun dato» compaiono solo se nel periodo ci sono davvero: sull’iPhone la legenda sta su una riga.'],
+  ]},
+  {v: '0.30.2', quando: '17 dicembre 2026', titolo: 'Legende su una riga', righe: [
+    ['s', 'Legende più corte sul telefono', 'Con la voce «Sbrin.» la legenda dei consumi e il riepilogo dei modi di funzionamento andavano a capo sull’iPhone: ora la legenda mostra solo i colori (i valori sono nell’etichetta toccando il grafico) e il riepilogo usa nomi corti.'],
+  ]},
+  {v: '0.30.1', quando: '17 dicembre 2026', titolo: 'Zoom col trackpad e sbrinamento', righe: [
+    ['n', 'Sbrinamento come modalità', 'Nella barra del tempo lo sbrinamento ha il suo colore (giallo) e la sua energia è una voce a parte: esce dal riscaldamento e dal COP, il totale non cambia. Anche nel CSV, nel costo diviso e nei grafici dei consumi.'],
+    ['n', 'Zoom sui grafici da Mac', 'In Analisi pizzica sul trackpad per ingrandire il tempo, scorri con due dita in orizzontale per spostarti, doppio clic per tornare alla vista intera.'],
+  ]},
   {v: '0.30.0', quando: '13 dicembre 2026', titolo: 'Il diario dell’ESP32', righe: [
     ['n', 'Diario dettagliato', 'Con la fonte ESP32 il Registro racconta tutto ciò che di strano arriva: dati recuperati, buchi, righe scartate, riavvii, memoria e Wi-Fi. Si spegne dalle impostazioni della fonte.'],
     ['n', 'Dati persi in vista', 'Se la memoria dell’ESP32 si riempie e sovrascrive i dati più vecchi, il Registro lo scrive sempre.'],
@@ -1526,7 +1579,7 @@ function meseCosto(m) {
   return `<article class="card acc" style="--acc:var(--en)"><div class="ch"><span class="et">Costo di ${MESI_IT[m.mese - 1]}</span></div>
       <div class="val"><div class="n"><span>${euro(m.euro)}</span></div></div>
       <div class="sub">${m.stima_euro != null ? `<span>Stima a fine mese <b>${euro(m.stima_euro)}</b></span>` : ''}${m.scorso_euro != null ? `<span>${MESI_IT[m.mese_scorso - 1]} <b>${euro(m.scorso_euro)}</b></span>` : ''}</div>
-      <div class="nota">Stima: media dei giorni passati, indicativa.${m.dettaglio ? ' <span class="come-b" data-come="eurm" role="button" tabindex="0" aria-expanded="false">Dettaglio</span>' : ''}</div>${m.dettaglio ? `<p class="come-t" id="come-eurm" hidden><span class="nw">Riscaldamento <b>${euro(m.dettaglio.casa)}</b></span><span class="nw">Acqua calda <b>${euro(m.dettaglio.acs)}</b></span><span class="nw">Standby <b>${euro(m.dettaglio.riposo)}</b></span></p>` : ''}</article>`;
+      <div class="nota">Stima: media dei giorni passati, indicativa.${m.dettaglio ? ' <span class="come-b" data-come="eurm" role="button" tabindex="0" aria-expanded="false">Dettaglio</span>' : ''}</div>${m.dettaglio ? `<p class="come-t" id="come-eurm" hidden><span class="nw">Riscaldamento <b>${euro(m.dettaglio.casa)}</b></span><span class="nw">Acqua calda <b>${euro(m.dettaglio.acs)}</b></span><span class="nw">Sbrinamento <b>${euro(m.dettaglio.sbr)}</b></span><span class="nw">Standby <b>${euro(m.dettaglio.riposo)}</b></span></p>` : ''}</article>`;
 }
 const ICONA_SCARICA = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>';
 const copApprossimato = (d, ...dt) => dt.some(x => x != null && x < d.cop_dt_min);   // stessa soglia del server
@@ -1545,8 +1598,8 @@ function disegnaEfficienza(d) {
       <div class="val"><div class="n"><span>${copT(t.cop, t.dt_casa, t.dt_acs)}</span></div></div>
       <div class="sub"><span>Risc. <b>${copT(t.cop_casa, t.dt_casa)}</b></span><span>Acqua <b>${copT(t.cop_acs, t.dt_acs)}</b></span></div>${rigaConf(d, t.cop, pt.cop, cop, 'su', 0.1)}</article>
     <article class="card acc" style="--acc:var(--en)"><div class="ch"><span class="et">Energia elettrica</span></div>
-      <div class="val"><div class="n"><span>${fm(t.el_casa + t.el_acs + t.el_riposo)}</span><i>kWh</i></div></div>
-      <div class="sub"><span>Risc. <b>${fm(t.el_casa)}</b></span><span>Acqua <b>${fm(t.el_acs)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
+      <div class="val"><div class="n"><span>${fm(t.el_casa + t.el_acs + t.el_sbr + t.el_riposo)}</span><i>kWh</i></div></div>
+      <div class="sub"><span>Risc. <b>${fm(t.el_casa)}</b></span><span>Acqua <b>${fm(t.el_acs)}</b></span><span>Sbrin. <b>${fm(t.el_sbr)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
     ${meseCosto(d.mese)}
     <article class="card acc" style="--acc:var(--casa)"><div class="ch"><span class="et">Calore prodotto${{stimato: ' (stima)', 'in parte': ' (in parte stimato)'}[d.calore] || ''}</span></div>
       <div class="val"><div class="n"><span>${fm(t.calore_casa + t.calore_acs)}</span><i>kWh</i></div></div>
@@ -1625,7 +1678,7 @@ const tipici = d => S.confronto && d.tipici && Object.keys(d.tipici).length ? d.
 function barreGiorni(giorni, W, tip, tel) {
   const H = 210, R = tel ? 7 : 6, T = 14, B = 24, ph = H - T - B, n = giorni.length;
   let L = 34, pw = W - L - R;
-  const tot = g => g.el_casa + g.el_acs + g.el_riposo, mx = Math.max(1, ...giorni.map(tot), ...(tip ? Object.values(tip).map(t => t.el) : []));
+  const tot = g => g.el_casa + g.el_acs + g.el_sbr + g.el_riposo, mx = Math.max(1, ...giorni.map(tot), ...(tip ? Object.values(tip).map(t => t.el) : []));
   const sc = scalaNice(0, mx, 4); sc.lo = 0;
   L = larghezzaNumeriY(sc, tel); pw = W - L - R;
   const Y = v => T + ph - v / sc.hi * ph, bw = Math.min(46, pw / n * 0.7), cx = i => L + pw / n * (i + 0.5);
@@ -1633,12 +1686,12 @@ function barreGiorni(giorni, W, tip, tel) {
   EF.en = {xs: giorni.map((_, i) => cx(i)), lab: giorni.map(giornoBreve), L, pw, T,
     // etichetta = valore del segmento (rosso, blu, standby) sotto il dito; sopra la barra niente (il totale e' gia' scritto sulla barra)
     seg: (i, yy) => { const g = giorni[i]; let y0 = Y(0);
-      for (const [k, nome] of [['el_riposo', 'Standby'], ['el_acs', 'Acqua'], ['el_casa', 'Risc.']]) { const h = g[k] / sc.hi * ph; if (yy >= y0 - h || k === 'el_riposo' && yy >= y0) return `${nome} ${num(g[k], 1)} kWh`; y0 -= h; }
+      for (const [k, nome] of [['el_riposo', 'Standby'], ['el_sbr', 'Sbrin.'], ['el_acs', 'Acqua'], ['el_casa', 'Risc.']]) { const h = g[k] / sc.hi * ph; if (yy >= y0 - h || k === 'el_riposo' && yy >= y0) return `${nome} ${num(g[k], 1)} kWh`; y0 -= h; }
       return null; }};
   s += grigliaY(sc, Y, L, W, R);
   giorni.forEach((g, i) => {
     let y = Y(0);
-    [['el_riposo', '#3a4558'], ['el_acs', COLS.acs], ['el_casa', COLS.casa]].forEach(([k, c]) => {
+    [['el_riposo', '#3a4558'], ['el_sbr', COLS.sbr], ['el_acs', COLS.acs], ['el_casa', COLS.casa]].forEach(([k, c]) => {
       const h = g[k] / sc.hi * ph; if (h <= 0) return; y -= h;
       s += `<rect x="${(cx(i) - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, h).toFixed(1)}" fill="${c}" rx="2"><title>${giornoBreve(g)}: ${k.replace('el_', '')} ${num(g[k], 1)} kWh</title></rect>`;
     });
@@ -2409,6 +2462,9 @@ function avvia() {
     inAttesa.set(e.pointerId, e);
   });
   document.addEventListener('pointerleave', togliCursore);
+  document.addEventListener('wheel', zoomaRuota, {passive: false});
+  for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, zoomaGesto, {passive: false});
+  document.addEventListener('dblclick', e => { if (S.zoom && sulGrafico(e)) { S.zoom = null; disegna(); togliCursore(); } });
   document.addEventListener('input', segnaModifica); document.addEventListener('change', segnaModifica);
   document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#imp') && e.target.tagName === 'BUTTON') {
     Promise.resolve(azioniImpostazioni(e))

@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.30.0"
+VERSIONE = "0.30.3"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -2858,7 +2858,7 @@ WEB_ASSETS = {
 :root{
   --bg:#0b0f17; --bg2:#0f1521; --card:#121a28; --card2:#172033; --linea:rgba(255,255,255,.07);
   --txt:#eef2f8; --mut:#a9b4c7; --mut2:#8491a8;
-  --casa:#ff6b57; --acs:#4da3ff; --est:#34d3b0; --en:#ffb547; --amb:#a78bfa; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
+  --casa:#ff6b57; --acs:#4da3ff; --sbr:#f2c94c; --est:#34d3b0; --en:#ffb547; --amb:#a78bfa; --ok:#62eba6; --warn:#ffb547; --bad:#ff5d6c;
   --c-casa:255,107,87; --c-acs:77,163,255; --c-est:52,211,176; --c-en:255,181,71; --c-bad:255,93,108; --c-ok:98,235,166;
   --r:16px; --sab:env(safe-area-inset-bottom,0px); --sat:env(safe-area-inset-top,0px);
 }
@@ -3121,7 +3121,7 @@ a{color:var(--acs)}
 .nota-cv .in,.avviso .in{width:11px;height:11px;margin:0 3.5px;border-radius:50%;border:1.5px solid var(--mut2);position:relative}
 .nota-cv .in:after,.avviso .in:after{content:"";position:absolute;left:50%;top:2px;width:1.5px;height:4px;margin-left:-.75px;background:var(--mut2)}
 .avviso .in{display:block;margin-top:4px}
-.nota-cv.lun{margin:14px 2px 4px}.nota-cv.lun li{align-items:flex-start}.nota-cv.lun .in{margin-top:3px}.nota-cv.lun .tt{display:none}@media (hover:none){.nota-cv.lun .tt{display:flex}}
+.nota-cv.lun{margin:14px 2px 4px}.nota-cv.lun li{align-items:flex-start}.nota-cv.lun .in{margin-top:3px}.nota-cv.lun .tt{display:none}@media (hover:none){.nota-cv.lun .tt{display:flex}.nota-cv.lun .pc{display:none}}
 .vuoto{color:var(--mut);padding:30px 6px;text-align:center}
 
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(98,235,166,.55)}70%{box-shadow:0 0 0 7px rgba(98,235,166,0)}100%{box-shadow:0 0 0 0 rgba(98,235,166,0)}}
@@ -3406,6 +3406,7 @@ button.pericolo{background:#7a1f2b!important;border:1px solid #a8323f!important;
 .fsv-edit .fe-r>span:last-child{flex:1 1 200px;min-width:0;display:flex;align-items:center;gap:6px;justify-content:flex-end}
 .fsv-edit select{width:100%;min-width:0}
 .fsv-edit .avviso-reg{color:#ffc83d;font-size:13px}
+body.gesto #grafici .card,body.gesto #tlw{overflow:clip}   /* anteprima dello zoom: il grafico stirato non esce dalla scheda */
 ''',
     'app.js': r'''// impronta di questa versione dello script: la prende dall'indirizzo con cui e' stato caricato (app.js?v=...)
 window.BUILD = (() => { try { return new URL(document.currentScript.src).searchParams.get('v') || ''; } catch { return ''; } })();
@@ -3439,8 +3440,9 @@ const ICONE = {
   changelog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>',
   esci: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>',
 };
-const COL = {casa: '#ff6b57', acs: '#4da3ff', riposo: '#3a4558', nodati: 'url(#tratti)'};
-const NOMI = {casa: 'Riscaldamento casa', acs: 'Acqua calda', riposo: 'Riposo', nodati: 'Nessun dato'};
+const COL = {casa: '#ff6b57', acs: '#4da3ff', sbr: '#f2c94c', riposo: '#3a4558', nodati: 'url(#tratti)'};
+const NOMI_BREVI = {casa: 'Risc.', acs: 'Acqua', sbr: 'Sbrin.', riposo: 'Riposo', nodati: 'Nessun dato'};
+const NOMI = {casa: 'Riscaldamento casa', acs: 'Acqua calda', sbr: 'Sbrinamento', riposo: 'Riposo', nodati: 'Nessun dato'};
 const FIN_PATH = 'M-3.2 -4.7H3.2V4.7H-3.2zM-3.2 -4.7L-7.2 -5.8V5.8L-3.2 4.7M-7.2 0H-3.2M3.2 -4.7L7.2 -5.8V5.8L3.2 4.7M7.2 0H3.2';   // disegno della finestrella (icona nei grafici e nei riquadri)
 
 const leggiHash = () => location.hash.replace('#/', '').split('/');     // «#/impostazioni/avvisi» -> ['impostazioni', 'avvisi']
@@ -3552,7 +3554,7 @@ function scheletro() {
     <div class="ch"><h2>Modo di funzionamento</h2><div class="riep" id="tl-riep"></div></div>
     <div class="tlw" id="tlw"><div id="tl"></div><div class="tip" id="tip" hidden></div></div>
     <div class="assi" id="assi"></div>
-    <div class="legenda">${['casa', 'acs', 'riposo', 'nodati'].map(m => `<span><i style="background:${m === 'nodati' ? '#2a3547' : COL[m]}"></i>${NOMI[m]}</span>`).join('')}</div>
+    <div class="legenda" id="tl-leg"></div>
   </article>
   <div class="grid2">
     <div class="colonna">
@@ -3613,7 +3615,7 @@ function disegna() {
     : e.umidita != null ? `<span class="um-n" title="Umidità dell'aria esterna (stazione meteo vicina)">Umidità <b>${num(e.umidita, 0)}%</b></span>` : '');   // l'avviso, quando c'è, prende il posto dell'umidità
 
   set('w-t', num(w.kwh, w.kwh != null && w.kwh < 10 ? 2 : 1)); set('w-per', periodo(d)); set('w-pw', w.potenza_w == null ? '—' : num(w.potenza_w, 0) + ' W');
-  { const e = document.getElementById('w-eur-s'); if (e) { e.hidden = !(w.prezzo_kwh > 0 && w.kwh != null); set('w-eur', w.kwh != null ? euro(w.kwh * w.prezzo_kwh) : '—'); const dt = w.dettaglio; e.title = dt ? `Riscaldamento ${euro(dt.casa)} · Acqua calda ${euro(dt.acs)} · Standby ${euro(dt.riposo)}` : ''; } }
+  { const e = document.getElementById('w-eur-s'); if (e) { e.hidden = !(w.prezzo_kwh > 0 && w.kwh != null); set('w-eur', w.kwh != null ? euro(w.kwh * w.prezzo_kwh) : '—'); const dt = w.dettaglio; e.title = dt ? `Riscaldamento ${euro(dt.casa)} · Acqua calda ${euro(dt.acs)} · Sbrinamento ${euro(dt.sbr)} · Standby ${euro(dt.riposo)}` : ''; } }
   badge('w-b', 'Consumo', 'tema', 'Energia elettrica consumata dalla pompa nel periodo scelto');
   html('w-sp', spark(w.spark));
 
@@ -3641,10 +3643,14 @@ function timeline(m, da, a) {
   const f = span > 36 * 3600 ? dm : hhmm;
   html('assi', [0, 1, 2, 3, 4, 5].map(i => `<span>${f(da + span * i / 5)}</span>`).join(''));
   const mi = m.minuti, parti = [];
-  if (mi.casa) parti.push(`<span><b style="color:var(--casa)">${durata(mi.casa)}</b> riscaldamento</span>`);
-  if (mi.acs) parti.push(`<span><b style="color:var(--acs)">${durata(mi.acs)}</b> acqua calda</span>`);
+  if (mi.casa) parti.push(`<span><b style="color:var(--casa)">${durata(mi.casa)}</b> risc.</span>`);
+  if (mi.acs) parti.push(`<span><b style="color:var(--acs)">${durata(mi.acs)}</b> acqua</span>`);
+  if (mi.sbr) parti.push(`<span><b style="color:var(--sbr)">${durata(mi.sbr)}</b> sbrin.</span>`);
   parti.push(`<span><b>${durata(mi.riposo)}</b> riposo</span>`);
   html('tl-riep', parti.join(''));
+  const pres = new Set(m.segmenti.map(s => s[2]));   // «Sbrin.» e «Nessun dato» solo se compaiono nella barra: cosi' la legenda sta su una riga anche su iPhone
+  html('tl-leg', ['casa', 'acs', 'sbr', 'riposo', 'nodati'].filter(k => pres.has(k) || k === 'casa' || k === 'acs' || k === 'riposo')
+    .map(k => `<span><i style="background:${k === 'nodati' ? '#2a3547' : COL[k]}"></i>${NOMI_BREVI[k]}</span>`).join(''));
   const w = $('#tlw');
   w._m = {m, da, span};
 }
@@ -3871,7 +3877,7 @@ function stato() {
 }
 
 // ---------- grafici (Analisi) ----------
-const COLS = {casa: COL.casa, acs: COL.acs, fin: '#3ddc97', est: '#34d3b0', en: '#ffb547', amb: '#a78bfa', ritorno: '#f59ac7', umid: '#7dd3fc'};
+const COLS = {casa: COL.casa, acs: COL.acs, sbr: COL.sbr, fin: '#3ddc97', est: '#34d3b0', en: '#ffb547', amb: '#a78bfa', ritorno: '#f59ac7', umid: '#7dd3fc'};
 const tz = () => -new Date().getTimezoneOffset() * 60;
 
 function scalaNice(lo, hi, nmax = 4) {
@@ -3965,6 +3971,7 @@ function scheletroAnalisi() {
     <ul class="nota-cv lun"><li><i class="in"></i><span>Le zone colorate dietro le linee indicano quando la PdC scalda la casa (rosso) o l'acqua (blu); le righe oblique grigie, i periodi senza dati.</span></li>
       <li><i class="in"></i><span>Fascia verde nel grafico della temperatura ambiente: una finestra aperta. Piena = confermata da te; tenue con i bordi tratteggiati = da confermare (da computer, toccando l’iconcina).</span></li>
       <li><i class="in"></i><span>Tocca o passa il mouse su un grafico per leggere i valori: i grafici sono sincronizzati.</span></li>
+      <li class="pc"><i class="in"></i><span>Su computer: pizzica sul trackpad per ingrandire il tempo, scorri con due dita in orizzontale per spostarti, doppio clic per tornare alla vista intera.</span></li>
       <li class="tt"><i class="in"></i><span>Su telefono: pizzica con due dita per ingrandire il tempo, trascina con un dito per spostarti, doppio tocco per tornare alla vista intera.</span></li></ul>`;
 }
 
@@ -3976,6 +3983,7 @@ function vistaZoom(o) {
   return {...o, pieno: o, da: z.da, a: z.a, grafici: o.grafici.map(g => ({...g, linee: g.linee.map(l => ({...l, punti: l.punti.filter(p => p[0] >= z.da - m && p[0] <= z.a + m)}))}))};
 }
 function disegnaAnalisi(p) {
+  if (gesto) return;   // durante il pizzico non si ricostruisce niente (vedi zoomaGesto)
   const d = vistaZoom(p.pieno || p); S.dati = d;
   timeline(d.modi, d.da, d.a);
   const box = $('#grafici');
@@ -4197,9 +4205,8 @@ const vuotoEf = (u, n = 1) => !tipici(EF.d) ? '' : ` <b style="visibility:hidden
 function legEf(k, i) {
   const d = EF.d, on = i != null, sp = (st, nome, v, ph) => `<span><i ${st}></i>${nome}${on ? v : ph}</span>`;
   if (k === 'en') {
-    const g = on ? d.giorni[i] : {}, tp = tipici(d), t = on && tp ? tp[g.giorno] : null, u = x => tp ? '' : x;   // l'unita' solo sull'ultimo valore: la legenda sta su una riga anche su iPhone
-    return sp('style="background:var(--casa)"', 'Risc.', vEf(g.el_casa, ''), vuotoEf('')) + sp('style="background:var(--acs)"', 'Acqua', vEf(g.el_acs, ''), vuotoEf('')) +
-      sp('style="background:#3a4558"', 'Standby', vEf(g.el_riposo, u('kWh')), vuotoEf(u('kWh'))) +
+    const g = on ? d.giorni[i] : {}, tp = tipici(d), t = on && tp ? tp[g.giorno] : null;   // i valori dei 4 segmenti li dice l'etichetta sul grafico: cosi' la legenda sta su una riga anche su iPhone
+    return sp('style="background:var(--casa)"', 'Risc.', '', '') + sp('style="background:var(--acs)"', 'Acqua', '', '') + sp('style="background:var(--sbr)"', 'Sbrin.', '', '') + sp('style="background:#3a4558"', 'Standby', '', '') +
       (tp ? sp('class="tp"', 'Tipico', vEf(t && t.el, 'kWh'), vuotoEf('kWh')) + '<span><i class="an"></i>Sopra il normale</span>' : '');
   }
   if (k === 'cop') {
@@ -4299,6 +4306,17 @@ function zoomaGiu(e) {
     togliCursore();
   }
 }
+// finestra di tempo [da, a] larga `span`, con l'istante `tc` sotto la frazione `f` del grafico (comune a dita, trackpad e rotella)
+function calcolaZoom(span, tc, f) {
+  const o = S.dati.pieno || S.dati, pieno = o.a - o.da, minimo = Math.max(900, (o.passo || 60) * 8);
+  span = Math.min(pieno, Math.max(minimo, span));
+  const da = Math.min(o.a - span, Math.max(o.da, tc - f * span));
+  return {span, zoom: span >= pieno * 0.98 ? null : {da: Math.round(da), a: Math.round(da + span)}};
+}
+function impostaZoom(span, tc, f) {
+  S.zoom = calcolaZoom(span, tc, f).zoom;
+  if (!zoomaMuovi.rid) zoomaMuovi.rid = requestAnimationFrame(() => { zoomaMuovi.rid = 0; disegna(); });
+}
 function zoomaMuovi(e) {
   const p = dita.get(e.pointerId); if (!p) return false;
   p.x = e.clientX; p.y = e.clientY;
@@ -4316,14 +4334,39 @@ function zoomaMuovi(e) {
     return true;
   }
   if (!pizzico || dita.size < 2) return false;
-  const [a, b] = [...dita.values()], o = S.dati.pieno || S.dati, pieno = o.a - o.da;
-  const minimo = Math.max(900, (o.passo || 60) * 8), dist = Math.max(30, Math.abs(a.x - b.x));
-  const span = Math.min(pieno, Math.max(minimo, pizzico.span0 * pizzico.dist0 / dist));
-  const da = Math.min(o.a - span, Math.max(o.da, pizzico.tc - unita(fraz(pizzico.el, (a.x + b.x) / 2)) * span));
-  S.zoom = span >= pieno * 0.98 ? null : {da: Math.round(da), a: Math.round(da + span)};
+  const [a, b] = [...dita.values()], dist = Math.max(30, Math.abs(a.x - b.x));
+  impostaZoom(pizzico.span0 * pizzico.dist0 / dist, pizzico.tc, unita(fraz(pizzico.el, (a.x + b.x) / 2)));
   mossoPizzico = true;
-  if (!zoomaMuovi.rid) zoomaMuovi.rid = requestAnimationFrame(() => { zoomaMuovi.rid = 0; disegna(); });
   return true;
+}
+// Mac: pizzico sul trackpad = rotella con Ctrl (Chrome) o gesture* (Safari); due dita in orizzontale = sposta; doppio clic = vista intera
+function sulGrafico(e) { return S.pagina === 'analisi' && S.dati && e.target.closest && e.target.closest('#grafici, #tlw'); }
+function zoomaRuota(e) {
+  const el = sulGrafico(e); if (!el) return;
+  const v = S.dati, span = v.a - v.da;
+  if (e.ctrlKey) { e.preventDefault(); const f = unita(fraz(el, e.clientX)); impostaZoom(span * Math.exp(e.deltaY * 0.015), v.da + f * span, f); }
+  else if (S.zoom && Math.abs(e.deltaX) > Math.abs(e.deltaY)) { e.preventDefault(); impostaZoom(span, v.da + e.deltaX / (el.clientWidth || 600) * span, 0); }
+}
+// Safari (pizzico sul trackpad): gli eventi gesture* vanno all'elemento sotto le dita, e disegna() ricostruisce i grafici: se lo facessimo a ogni passo
+// quell'elemento sparirebbe e Safari smetterebbe di mandare il gesto (ogni pizzico = un solo scatto minuscolo). Quindi durante il gesto si stira solo
+// l'immagine (anteprima CSS) e il vero ridisegno si fa alla fine (gestureend).
+let gesto = null;
+const anteprimaZoom = s => document.querySelectorAll('#grafici .grw, #tl').forEach(x => { x.style.transformOrigin = gesto ? `${gesto.f * 100}% 50%` : ''; x.style.transform = s == null ? '' : `scaleX(${s})`; });
+function zoomaGesto(e) {
+  const el = sulGrafico(e) || (gesto && e.type !== 'gesturestart' ? gesto.el : null); if (!el || dita.size) return;   // con le dita sullo schermo comanda il pizzico del telefono
+  e.preventDefault();
+  if (e.type === 'gesturestart') {
+    const v = S.dati, f = unita(fraz(el, e.clientX));
+    gesto = {span: v.a - v.da, tc: v.da + f * (v.a - v.da), f, el, fin: null};
+    document.body.classList.add('gesto'); togliCursore();
+  } else if (gesto && e.type === 'gesturechange') {
+    gesto.fin = calcolaZoom(gesto.span / Math.max(0.1, e.scale), gesto.tc, gesto.f);
+    anteprimaZoom(gesto.span / gesto.fin.span);
+  } else if (gesto && e.type === 'gestureend') {
+    const g = gesto; gesto = null;
+    if (g.fin) { S.zoom = g.fin.zoom; if (!zoomaMuovi.rid) zoomaMuovi.rid = requestAnimationFrame(() => { zoomaMuovi.rid = 0; disegna(); }); }
+    requestAnimationFrame(() => { anteprimaZoom(null); document.body.classList.remove('gesto'); });   // dopo il ridisegno (stesso frame, callback successiva)
+  }
 }
 function zoomaSu(e) {
   const p = dita.get(e.pointerId); if (!p) return;
@@ -4553,6 +4596,17 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.30.3', quando: '17 dicembre 2026', titolo: 'Legenda dei modi su una riga', righe: [
+    ['s', 'Zoom da trackpad molto più veloce', 'In Safari il pizzico faceva un solo scatto minuscolo a ogni gesto, perché il grafico veniva ridisegnato a metà del gesto. Ora durante il pizzico il grafico si ingrandisce in anteprima e il ridisegno vero arriva a fine gesto.'],
+    ['s', 'Legenda sotto la barra', 'Nomi corti, e «Sbrinamento» e «Nessun dato» compaiono solo se nel periodo ci sono davvero: sull’iPhone la legenda sta su una riga.'],
+  ]},
+  {v: '0.30.2', quando: '17 dicembre 2026', titolo: 'Legende su una riga', righe: [
+    ['s', 'Legende più corte sul telefono', 'Con la voce «Sbrin.» la legenda dei consumi e il riepilogo dei modi di funzionamento andavano a capo sull’iPhone: ora la legenda mostra solo i colori (i valori sono nell’etichetta toccando il grafico) e il riepilogo usa nomi corti.'],
+  ]},
+  {v: '0.30.1', quando: '17 dicembre 2026', titolo: 'Zoom col trackpad e sbrinamento', righe: [
+    ['n', 'Sbrinamento come modalità', 'Nella barra del tempo lo sbrinamento ha il suo colore (giallo) e la sua energia è una voce a parte: esce dal riscaldamento e dal COP, il totale non cambia. Anche nel CSV, nel costo diviso e nei grafici dei consumi.'],
+    ['n', 'Zoom sui grafici da Mac', 'In Analisi pizzica sul trackpad per ingrandire il tempo, scorri con due dita in orizzontale per spostarti, doppio clic per tornare alla vista intera.'],
+  ]},
   {v: '0.30.0', quando: '13 dicembre 2026', titolo: 'Il diario dell’ESP32', righe: [
     ['n', 'Diario dettagliato', 'Con la fonte ESP32 il Registro racconta tutto ciò che di strano arriva: dati recuperati, buchi, righe scartate, riavvii, memoria e Wi-Fi. Si spegne dalle impostazioni della fonte.'],
     ['n', 'Dati persi in vista', 'Se la memoria dell’ESP32 si riempie e sovrascrive i dati più vecchi, il Registro lo scrive sempre.'],
@@ -4935,7 +4989,7 @@ function meseCosto(m) {
   return `<article class="card acc" style="--acc:var(--en)"><div class="ch"><span class="et">Costo di ${MESI_IT[m.mese - 1]}</span></div>
       <div class="val"><div class="n"><span>${euro(m.euro)}</span></div></div>
       <div class="sub">${m.stima_euro != null ? `<span>Stima a fine mese <b>${euro(m.stima_euro)}</b></span>` : ''}${m.scorso_euro != null ? `<span>${MESI_IT[m.mese_scorso - 1]} <b>${euro(m.scorso_euro)}</b></span>` : ''}</div>
-      <div class="nota">Stima: media dei giorni passati, indicativa.${m.dettaglio ? ' <span class="come-b" data-come="eurm" role="button" tabindex="0" aria-expanded="false">Dettaglio</span>' : ''}</div>${m.dettaglio ? `<p class="come-t" id="come-eurm" hidden><span class="nw">Riscaldamento <b>${euro(m.dettaglio.casa)}</b></span><span class="nw">Acqua calda <b>${euro(m.dettaglio.acs)}</b></span><span class="nw">Standby <b>${euro(m.dettaglio.riposo)}</b></span></p>` : ''}</article>`;
+      <div class="nota">Stima: media dei giorni passati, indicativa.${m.dettaglio ? ' <span class="come-b" data-come="eurm" role="button" tabindex="0" aria-expanded="false">Dettaglio</span>' : ''}</div>${m.dettaglio ? `<p class="come-t" id="come-eurm" hidden><span class="nw">Riscaldamento <b>${euro(m.dettaglio.casa)}</b></span><span class="nw">Acqua calda <b>${euro(m.dettaglio.acs)}</b></span><span class="nw">Sbrinamento <b>${euro(m.dettaglio.sbr)}</b></span><span class="nw">Standby <b>${euro(m.dettaglio.riposo)}</b></span></p>` : ''}</article>`;
 }
 const ICONA_SCARICA = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>';
 const copApprossimato = (d, ...dt) => dt.some(x => x != null && x < d.cop_dt_min);   // stessa soglia del server
@@ -4954,8 +5008,8 @@ function disegnaEfficienza(d) {
       <div class="val"><div class="n"><span>${copT(t.cop, t.dt_casa, t.dt_acs)}</span></div></div>
       <div class="sub"><span>Risc. <b>${copT(t.cop_casa, t.dt_casa)}</b></span><span>Acqua <b>${copT(t.cop_acs, t.dt_acs)}</b></span></div>${rigaConf(d, t.cop, pt.cop, cop, 'su', 0.1)}</article>
     <article class="card acc" style="--acc:var(--en)"><div class="ch"><span class="et">Energia elettrica</span></div>
-      <div class="val"><div class="n"><span>${fm(t.el_casa + t.el_acs + t.el_riposo)}</span><i>kWh</i></div></div>
-      <div class="sub"><span>Risc. <b>${fm(t.el_casa)}</b></span><span>Acqua <b>${fm(t.el_acs)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
+      <div class="val"><div class="n"><span>${fm(t.el_casa + t.el_acs + t.el_sbr + t.el_riposo)}</span><i>kWh</i></div></div>
+      <div class="sub"><span>Risc. <b>${fm(t.el_casa)}</b></span><span>Acqua <b>${fm(t.el_acs)}</b></span><span>Sbrin. <b>${fm(t.el_sbr)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
     ${meseCosto(d.mese)}
     <article class="card acc" style="--acc:var(--casa)"><div class="ch"><span class="et">Calore prodotto${{stimato: ' (stima)', 'in parte': ' (in parte stimato)'}[d.calore] || ''}</span></div>
       <div class="val"><div class="n"><span>${fm(t.calore_casa + t.calore_acs)}</span><i>kWh</i></div></div>
@@ -5034,7 +5088,7 @@ const tipici = d => S.confronto && d.tipici && Object.keys(d.tipici).length ? d.
 function barreGiorni(giorni, W, tip, tel) {
   const H = 210, R = tel ? 7 : 6, T = 14, B = 24, ph = H - T - B, n = giorni.length;
   let L = 34, pw = W - L - R;
-  const tot = g => g.el_casa + g.el_acs + g.el_riposo, mx = Math.max(1, ...giorni.map(tot), ...(tip ? Object.values(tip).map(t => t.el) : []));
+  const tot = g => g.el_casa + g.el_acs + g.el_sbr + g.el_riposo, mx = Math.max(1, ...giorni.map(tot), ...(tip ? Object.values(tip).map(t => t.el) : []));
   const sc = scalaNice(0, mx, 4); sc.lo = 0;
   L = larghezzaNumeriY(sc, tel); pw = W - L - R;
   const Y = v => T + ph - v / sc.hi * ph, bw = Math.min(46, pw / n * 0.7), cx = i => L + pw / n * (i + 0.5);
@@ -5042,12 +5096,12 @@ function barreGiorni(giorni, W, tip, tel) {
   EF.en = {xs: giorni.map((_, i) => cx(i)), lab: giorni.map(giornoBreve), L, pw, T,
     // etichetta = valore del segmento (rosso, blu, standby) sotto il dito; sopra la barra niente (il totale e' gia' scritto sulla barra)
     seg: (i, yy) => { const g = giorni[i]; let y0 = Y(0);
-      for (const [k, nome] of [['el_riposo', 'Standby'], ['el_acs', 'Acqua'], ['el_casa', 'Risc.']]) { const h = g[k] / sc.hi * ph; if (yy >= y0 - h || k === 'el_riposo' && yy >= y0) return `${nome} ${num(g[k], 1)} kWh`; y0 -= h; }
+      for (const [k, nome] of [['el_riposo', 'Standby'], ['el_sbr', 'Sbrin.'], ['el_acs', 'Acqua'], ['el_casa', 'Risc.']]) { const h = g[k] / sc.hi * ph; if (yy >= y0 - h || k === 'el_riposo' && yy >= y0) return `${nome} ${num(g[k], 1)} kWh`; y0 -= h; }
       return null; }};
   s += grigliaY(sc, Y, L, W, R);
   giorni.forEach((g, i) => {
     let y = Y(0);
-    [['el_riposo', '#3a4558'], ['el_acs', COLS.acs], ['el_casa', COLS.casa]].forEach(([k, c]) => {
+    [['el_riposo', '#3a4558'], ['el_sbr', COLS.sbr], ['el_acs', COLS.acs], ['el_casa', COLS.casa]].forEach(([k, c]) => {
       const h = g[k] / sc.hi * ph; if (h <= 0) return; y -= h;
       s += `<rect x="${(cx(i) - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, h).toFixed(1)}" fill="${c}" rx="2"><title>${giornoBreve(g)}: ${k.replace('el_', '')} ${num(g[k], 1)} kWh</title></rect>`;
     });
@@ -5818,6 +5872,9 @@ function avvia() {
     inAttesa.set(e.pointerId, e);
   });
   document.addEventListener('pointerleave', togliCursore);
+  document.addEventListener('wheel', zoomaRuota, {passive: false});
+  for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, zoomaGesto, {passive: false});
+  document.addEventListener('dblclick', e => { if (S.zoom && sulGrafico(e)) { S.zoom = null; disegna(); togliCursore(); } });
   document.addEventListener('input', segnaModifica); document.addEventListener('change', segnaModifica);
   document.addEventListener('click', e => { if (e.target.closest && e.target.closest('#imp') && e.target.tagName === 'BUTTON') {
     Promise.resolve(azioniImpostazioni(e))
@@ -6125,7 +6182,13 @@ def stato_a(cambi, t):
     return cambi[i][1] if i >= 0 else None
 
 
-MODI = ("casa", "acs", "riposo", "nodati")
+MODI = ("casa", "acs", "sbr", "riposo", "nodati")
+PARTI_EL = ("casa", "acs", "sbr", "riposo")     # come si divide l'energia elettrica: riscaldamento, acqua calda, sbrinamento, standby
+
+
+def el_totale(g):
+    """Energia elettrica totale (kWh) di un giorno o di un periodo di calcola_efficienza: somma delle sue parti."""
+    return sum(g["el_" + k] for k in PARTI_EL)
 
 
 def campioni_freq(db, da, a, soglia=5.0):
@@ -6156,8 +6219,8 @@ MODI_ESTENSIONE = 6 * 3600     # quanto si guarda oltre i bordi della finestra p
 
 def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
     """Cosa stava facendo la pdc, a intervalli di 5 minuti.
-    casa = riscaldamento casa, acs = acqua calda, riposo, nodati.
-    Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA."""
+    casa = riscaldamento casa, acs = acqua calda, sbr = sbrinamento, riposo, nodati.
+    Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA; con lo sbrinamento acceso per piu' di meta' cella il tratto e' «sbr»."""
     ora = int(ora or time.time())
     a = min(int(a), ora)
     da = int(da)
@@ -6169,6 +6232,7 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
     freq_ts = sorted(freq)
     battiti = [ts for ts, _ in q_serie(db, "acs.temperatura", inizio - tolleranza, a)]
     cambi = q_cambi(db, "pdc.valvola", inizio, a)
+    sbr = _intervalli_on(q_cambi(db, "pdc.sbrinamento", inizio - 3600, a), a)
     cella, celle = inizio, []
     noto = None  # (fine cella, modo) dell'ultimo campione vero del compressore
     in_ritardo = ritardata(db.storia_fonte(), ora)
@@ -6192,6 +6256,8 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
             modo = "riposo"
         if campione is not None:
             noto = (min(fine, a), modo)
+        if modo in ("casa", "acs") and sum(max(0, min(fine, y) - max(cella, x)) for x, y in sbr) * 2 > passo:
+            modo = "sbr"      # lo sbrinamento non e' ne' riscaldamento ne' acqua calda: la sua energia non entra nei COP
         celle.append((cella, min(fine, a), modo))
         cella = fine
     segmenti = []
@@ -6223,9 +6289,22 @@ def tolleranza(app):
     return max(150, int(app.intervallo_pdc() * 1.5))
 
 
+def _intervalli_on(cambi, fine):
+    """[(inizio, fine)] dei tratti in cui un interruttore e' «on», dalla lista di cambi [(ts, valore)] di q_cambi; l'ultimo tratto aperto arriva a `fine`."""
+    out, ini = [], None
+    for t, v in cambi:
+        if v == "on" and ini is None:
+            ini = t
+        elif v != "on" and ini is not None:
+            out.append((ini, t))
+            ini = None
+    return out + [(ini, fine)] if ini is not None else out
+
+
 def modo_corrente(db, ora, tolleranza=150):
     r = calcola_modi(db, ora - 3600, ora, tolleranza, ora, estendi=False)["segmenti"]
-    return r[-1][2] if r else "nodati"
+    m = r[-1][2] if r else "nodati"
+    return "casa" if m == "sbr" else m      # per avvisi e Dashboard lo sbrinamento resta riscaldamento: ha il suo indicatore
 
 
 def energia_kwh(db, da, a):
@@ -7252,7 +7331,7 @@ def _ripartisci(tot, euro):
     """Divide `euro` tra riscaldamento, acqua calda e standby con le proporzioni dei kWh stimati in `tot` (di calcola_efficienza). None se non si puo'."""
     if not tot:
         return None
-    parti = {k: max(0.0, tot.get("el_" + k) or 0.0) for k in ("casa", "acs", "riposo")}
+    parti = {k: max(0.0, tot.get("el_" + k) or 0.0) for k in PARTI_EL}
     somma = sum(parti.values())
     return {k: round(euro * v / somma, 2) for k, v in parti.items()} if somma > 0 else None
 
@@ -7706,7 +7785,7 @@ def gruppi_riscaldamento(segmenti, reali):
             k += 1
             continue
         j = k
-        while j + 1 < len(segmenti) and segmenti[j + 1][2] in ("casa", "acs") and segmenti[j + 1][0] == segmenti[j][1]:
+        while j + 1 < len(segmenti) and segmenti[j + 1][2] in ("casa", "acs", "sbr") and segmenti[j + 1][0] == segmenti[j][1]:
             j += 1
         casa = [x for x in range(k, j + 1) if segmenti[x][2] == "casa"]
         if len(casa) >= 2:
@@ -7936,7 +8015,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         chiave = time.strftime("%Y-%m-%d", lt)
         g = giorni.setdefault(chiave, {
             "giorno": chiave, "ts": _ore_locali(lt),
-            "el": {"casa": 0.0, "acs": 0.0, "riposo": 0.0}, "calore": {"casa": 0.0, "acs": 0.0},
+            "el": dict.fromkeys(PARTI_EL, 0.0), "calore": {"casa": 0.0, "acs": 0.0},
             "el_cop": {"casa": 0.0, "acs": 0.0}, "min": {"casa": 0, "acs": 0}, "est": [], "nodati_min": 0,
             "dt": {"casa": [0.0, 0], "acs": [0.0, 0]}})
         if m == "nodati":
@@ -7978,7 +8057,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         righe.append({
             "giorno": k, "ts": g["ts"],
             "el_casa": round(g["el"]["casa"], 2), "el_acs": round(g["el"]["acs"], 2),
-            "el_riposo": round(g["el"]["riposo"], 2),
+            "el_sbr": round(g["el"]["sbr"], 2), "el_riposo": round(g["el"]["riposo"], 2),
             "calore_casa": round(g["calore"]["casa"], 2), "calore_acs": round(g["calore"]["acs"], 2),
             "cop_casa": _cop(g["calore"]["casa"], g["el_cop"]["casa"]),
             "cop_acs": _cop(g["calore"]["acs"], g["el_cop"]["acs"]),
@@ -7987,7 +8066,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
             "dt_casa": _dt_medio(g["dt"]["casa"]), "dt_acs": _dt_medio(g["dt"]["acs"]),
             "esterna": _media(g["est"]),
             "nodati_min": g["nodati_min"]})
-    tot = {"el": {"casa": 0.0, "acs": 0.0, "riposo": 0.0}, "calore": {"casa": 0.0, "acs": 0.0},
+    tot = {"el": dict.fromkeys(PARTI_EL, 0.0), "calore": {"casa": 0.0, "acs": 0.0},
            "el_cop": {"casa": 0.0, "acs": 0.0}}
     for g in giorni.values():
         for k in ("el", "calore", "el_cop"):
@@ -8011,7 +8090,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbr["n"], "sbr": sbr, "cop_dt_min": COP_DT_MIN,
         "calore": "stimato" if not celle_calore["misurato"] else "in parte" if celle_calore["stimato"] else "misurato",
         "tot": {"el_casa": round(tot["el"]["casa"], 1), "el_acs": round(tot["el"]["acs"], 1),
-                "el_riposo": round(tot["el"]["riposo"], 1),
+                "el_sbr": round(tot["el"]["sbr"], 1), "el_riposo": round(tot["el"]["riposo"], 1),
                 "calore_casa": round(tot["calore"]["casa"], 1), "calore_acs": round(tot["calore"]["acs"], 1),
                 "cop_casa": _cop(tot["calore"]["casa"], tot["el_cop"]["casa"]),
                 "cop_acs": _cop(tot["calore"]["acs"], tot["el_cop"]["acs"]),
@@ -8041,8 +8120,7 @@ def giorni_tipici(app, giorni_sel, ora, oggi0, tol):
         da = oggi0 - TIP_STORICO_GIORNI * 86400
         rif = calcola_efficienza(app.db, da, ora, tol, ora)["giorni"]
         cache = app.__dict__["tip_cache"] = {"giorno": oggi0, "ts": ora, "rif": rif}
-    tot = lambda g: g["el_casa"] + g["el_acs"] + g["el_riposo"]
-    pieni = lambda g: g["esterna"] is not None and g["nodati_min"] <= 120 and g["ts"] < oggi0 and tot(g) > 0.5
+    pieni = lambda g: g["esterna"] is not None and g["nodati_min"] <= 120 and g["ts"] < oggi0 and el_totale(g) > 0.5
     rif = [g for g in cache["rif"] if pieni(g)]
     out = {}
     for g in giorni_sel:
@@ -8051,13 +8129,13 @@ def giorni_tipici(app, giorni_sel, ora, oggi0, tol):
         simili = [r for r in rif if r["giorno"] != g["giorno"] and abs(r["esterna"] - g["esterna"]) <= TIP_DELTA_GRADI]
         if len(simili) < TIP_MIN_SIMILI:
             continue
-        el = _mediana([tot(r) for r in simili])
+        el = _mediana([el_totale(r) for r in simili])
         cc = [r["cop_casa"] for r in simili if r["cop_casa"] is not None]
         ca = [r["cop_acs"] for r in simili if r["cop_acs"] is not None]
         out[g["giorno"]] = {"el": round(el, 2), "n": len(simili), "esterna": g["esterna"],
                             "cop_casa": round(_mediana(cc), 2) if len(cc) >= TIP_MIN_SIMILI else None,
                             "cop_acs": round(_mediana(ca), 2) if len(ca) >= TIP_MIN_SIMILI else None,
-                            "sopra": bool(tot(g) > el * TIP_SOPRA and tot(g) - el >= TIP_SOPRA_MIN_KWH)}
+                            "sopra": bool(el_totale(g) > el * TIP_SOPRA and el_totale(g) - el >= TIP_SOPRA_MIN_KWH)}
     return out
 
 
@@ -8115,16 +8193,16 @@ def csv_esporta(app, q):
         tol = tolleranza(app)
         e = calcola_efficienza(app.db, da, ora, tol, ora)
         prezzo = prezzo_kwh(app)
-        w.writerow(["giorno", "energia_casa_kWh", "energia_acqua_kWh", "energia_standby_kWh", "calore_casa_kWh",
+        w.writerow(["giorno", "energia_casa_kWh", "energia_acqua_kWh", "energia_sbrinamento_kWh", "energia_standby_kWh", "calore_casa_kWh",
                     "calore_acqua_kWh", "COP", "COP_casa", "COP_acqua", "ore_casa", "ore_acqua", "esterna_media_C"]
                    + (["costo_euro"] if prezzo > 0 else []))
         for g in e["giorni"]:
-            riga = [g["giorno"], num_it(g["el_casa"]), num_it(g["el_acs"]), num_it(g["el_riposo"]),
+            riga = [g["giorno"], num_it(g["el_casa"]), num_it(g["el_acs"]), num_it(g["el_sbr"]), num_it(g["el_riposo"]),
                     num_it(g["calore_casa"]), num_it(g["calore_acs"]), num_it(g["cop"]), num_it(g["cop_casa"]),
                     num_it(g["cop_acs"]), num_it(round(g["min_casa"] / 60, 2)), num_it(round(g["min_acs"] / 60, 2)),
                     num_it(g["esterna"])]
             if prezzo > 0:
-                riga.append(num_it(round((g["el_casa"] + g["el_acs"] + g["el_riposo"]) * prezzo, 2)))
+                riga.append(num_it(round(el_totale(g) * prezzo, 2)))
             w.writerow(riga)
         nome = f"pdc-giorni-{time.strftime('%d-%m-%Y', lt)}.csv"
     return ("\ufeff" + out.getvalue()).encode("utf-8"), nome
@@ -9484,7 +9562,7 @@ class Sentinella(threading.Thread):
         righe_notte = self._notte_righe(ora)
         if righe_notte:
             anom += "\n\n🌙 <b>Di notte</b>\n" + righe_notte
-        extra = {"energia": num_it(g["el_casa"] + g["el_acs"] + g["el_riposo"]), "cop": ("~" if cop_approssimato(g["dt_casa"], g["dt_acs"]) else "") + num_it(g["cop"], 2) if g["cop"] else "—",
+        extra = {"energia": num_it(el_totale(g)), "cop": ("~" if cop_approssimato(g["dt_casa"], g["dt_acs"]) else "") + num_it(g["cop"], 2) if g["cop"] else "—",
                  "ore_casa": num_it(g["min_casa"] / 60), "ore_acs": num_it(g["min_acs"] / 60), "cicli": e["cicli"]["casa"]["n"],
                  "casa_min": num_it(min(casa)) if casa else "—", "casa_max": num_it(max(casa)) if casa else "—",
                  "esterna": num_it(sum(est) / len(est)) if est else "—", "anomalie": anom,

@@ -214,7 +214,13 @@ def stato_a(cambi, t):
     return cambi[i][1] if i >= 0 else None
 
 
-MODI = ("casa", "acs", "riposo", "nodati")
+MODI = ("casa", "acs", "sbr", "riposo", "nodati")
+PARTI_EL = ("casa", "acs", "sbr", "riposo")     # come si divide l'energia elettrica: riscaldamento, acqua calda, sbrinamento, standby
+
+
+def el_totale(g):
+    """Energia elettrica totale (kWh) di un giorno o di un periodo di calcola_efficienza: somma delle sue parti."""
+    return sum(g["el_" + k] for k in PARTI_EL)
 
 
 def campioni_freq(db, da, a, soglia=5.0):
@@ -245,8 +251,8 @@ MODI_ESTENSIONE = 6 * 3600     # quanto si guarda oltre i bordi della finestra p
 
 def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
     """Cosa stava facendo la pdc, a intervalli di 5 minuti.
-    casa = riscaldamento casa, acs = acqua calda, riposo, nodati.
-    Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA."""
+    casa = riscaldamento casa, acs = acqua calda, sbr = sbrinamento, riposo, nodati.
+    Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA; con lo sbrinamento acceso per piu' di meta' cella il tratto e' «sbr»."""
     ora = int(ora or time.time())
     a = min(int(a), ora)
     da = int(da)
@@ -258,6 +264,7 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
     freq_ts = sorted(freq)
     battiti = [ts for ts, _ in q_serie(db, "acs.temperatura", inizio - tolleranza, a)]
     cambi = q_cambi(db, "pdc.valvola", inizio, a)
+    sbr = _intervalli_on(q_cambi(db, "pdc.sbrinamento", inizio - 3600, a), a)
     cella, celle = inizio, []
     noto = None  # (fine cella, modo) dell'ultimo campione vero del compressore
     in_ritardo = ritardata(db.storia_fonte(), ora)
@@ -281,6 +288,8 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
             modo = "riposo"
         if campione is not None:
             noto = (min(fine, a), modo)
+        if modo in ("casa", "acs") and sum(max(0, min(fine, y) - max(cella, x)) for x, y in sbr) * 2 > passo:
+            modo = "sbr"      # lo sbrinamento non e' ne' riscaldamento ne' acqua calda: la sua energia non entra nei COP
         celle.append((cella, min(fine, a), modo))
         cella = fine
     segmenti = []
@@ -312,9 +321,22 @@ def tolleranza(app):
     return max(150, int(app.intervallo_pdc() * 1.5))
 
 
+def _intervalli_on(cambi, fine):
+    """[(inizio, fine)] dei tratti in cui un interruttore e' «on», dalla lista di cambi [(ts, valore)] di q_cambi; l'ultimo tratto aperto arriva a `fine`."""
+    out, ini = [], None
+    for t, v in cambi:
+        if v == "on" and ini is None:
+            ini = t
+        elif v != "on" and ini is not None:
+            out.append((ini, t))
+            ini = None
+    return out + [(ini, fine)] if ini is not None else out
+
+
 def modo_corrente(db, ora, tolleranza=150):
     r = calcola_modi(db, ora - 3600, ora, tolleranza, ora, estendi=False)["segmenti"]
-    return r[-1][2] if r else "nodati"
+    m = r[-1][2] if r else "nodati"
+    return "casa" if m == "sbr" else m      # per avvisi e Dashboard lo sbrinamento resta riscaldamento: ha il suo indicatore
 
 
 def energia_kwh(db, da, a):
@@ -1341,7 +1363,7 @@ def _ripartisci(tot, euro):
     """Divide `euro` tra riscaldamento, acqua calda e standby con le proporzioni dei kWh stimati in `tot` (di calcola_efficienza). None se non si puo'."""
     if not tot:
         return None
-    parti = {k: max(0.0, tot.get("el_" + k) or 0.0) for k in ("casa", "acs", "riposo")}
+    parti = {k: max(0.0, tot.get("el_" + k) or 0.0) for k in PARTI_EL}
     somma = sum(parti.values())
     return {k: round(euro * v / somma, 2) for k, v in parti.items()} if somma > 0 else None
 
@@ -1795,7 +1817,7 @@ def gruppi_riscaldamento(segmenti, reali):
             k += 1
             continue
         j = k
-        while j + 1 < len(segmenti) and segmenti[j + 1][2] in ("casa", "acs") and segmenti[j + 1][0] == segmenti[j][1]:
+        while j + 1 < len(segmenti) and segmenti[j + 1][2] in ("casa", "acs", "sbr") and segmenti[j + 1][0] == segmenti[j][1]:
             j += 1
         casa = [x for x in range(k, j + 1) if segmenti[x][2] == "casa"]
         if len(casa) >= 2:
@@ -2025,7 +2047,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         chiave = time.strftime("%Y-%m-%d", lt)
         g = giorni.setdefault(chiave, {
             "giorno": chiave, "ts": _ore_locali(lt),
-            "el": {"casa": 0.0, "acs": 0.0, "riposo": 0.0}, "calore": {"casa": 0.0, "acs": 0.0},
+            "el": dict.fromkeys(PARTI_EL, 0.0), "calore": {"casa": 0.0, "acs": 0.0},
             "el_cop": {"casa": 0.0, "acs": 0.0}, "min": {"casa": 0, "acs": 0}, "est": [], "nodati_min": 0,
             "dt": {"casa": [0.0, 0], "acs": [0.0, 0]}})
         if m == "nodati":
@@ -2067,7 +2089,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         righe.append({
             "giorno": k, "ts": g["ts"],
             "el_casa": round(g["el"]["casa"], 2), "el_acs": round(g["el"]["acs"], 2),
-            "el_riposo": round(g["el"]["riposo"], 2),
+            "el_sbr": round(g["el"]["sbr"], 2), "el_riposo": round(g["el"]["riposo"], 2),
             "calore_casa": round(g["calore"]["casa"], 2), "calore_acs": round(g["calore"]["acs"], 2),
             "cop_casa": _cop(g["calore"]["casa"], g["el_cop"]["casa"]),
             "cop_acs": _cop(g["calore"]["acs"], g["el_cop"]["acs"]),
@@ -2076,7 +2098,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
             "dt_casa": _dt_medio(g["dt"]["casa"]), "dt_acs": _dt_medio(g["dt"]["acs"]),
             "esterna": _media(g["est"]),
             "nodati_min": g["nodati_min"]})
-    tot = {"el": {"casa": 0.0, "acs": 0.0, "riposo": 0.0}, "calore": {"casa": 0.0, "acs": 0.0},
+    tot = {"el": dict.fromkeys(PARTI_EL, 0.0), "calore": {"casa": 0.0, "acs": 0.0},
            "el_cop": {"casa": 0.0, "acs": 0.0}}
     for g in giorni.values():
         for k in ("el", "calore", "el_cop"):
@@ -2100,7 +2122,7 @@ def calcola_efficienza(db, da, a, tol, ora, passo=None):
         "giorni": righe, "bins": curva_cop, "cicli": cicli, "sbrinamenti": sbr["n"], "sbr": sbr, "cop_dt_min": COP_DT_MIN,
         "calore": "stimato" if not celle_calore["misurato"] else "in parte" if celle_calore["stimato"] else "misurato",
         "tot": {"el_casa": round(tot["el"]["casa"], 1), "el_acs": round(tot["el"]["acs"], 1),
-                "el_riposo": round(tot["el"]["riposo"], 1),
+                "el_sbr": round(tot["el"]["sbr"], 1), "el_riposo": round(tot["el"]["riposo"], 1),
                 "calore_casa": round(tot["calore"]["casa"], 1), "calore_acs": round(tot["calore"]["acs"], 1),
                 "cop_casa": _cop(tot["calore"]["casa"], tot["el_cop"]["casa"]),
                 "cop_acs": _cop(tot["calore"]["acs"], tot["el_cop"]["acs"]),
@@ -2130,8 +2152,7 @@ def giorni_tipici(app, giorni_sel, ora, oggi0, tol):
         da = oggi0 - TIP_STORICO_GIORNI * 86400
         rif = calcola_efficienza(app.db, da, ora, tol, ora)["giorni"]
         cache = app.__dict__["tip_cache"] = {"giorno": oggi0, "ts": ora, "rif": rif}
-    tot = lambda g: g["el_casa"] + g["el_acs"] + g["el_riposo"]
-    pieni = lambda g: g["esterna"] is not None and g["nodati_min"] <= 120 and g["ts"] < oggi0 and tot(g) > 0.5
+    pieni = lambda g: g["esterna"] is not None and g["nodati_min"] <= 120 and g["ts"] < oggi0 and el_totale(g) > 0.5
     rif = [g for g in cache["rif"] if pieni(g)]
     out = {}
     for g in giorni_sel:
@@ -2140,13 +2161,13 @@ def giorni_tipici(app, giorni_sel, ora, oggi0, tol):
         simili = [r for r in rif if r["giorno"] != g["giorno"] and abs(r["esterna"] - g["esterna"]) <= TIP_DELTA_GRADI]
         if len(simili) < TIP_MIN_SIMILI:
             continue
-        el = _mediana([tot(r) for r in simili])
+        el = _mediana([el_totale(r) for r in simili])
         cc = [r["cop_casa"] for r in simili if r["cop_casa"] is not None]
         ca = [r["cop_acs"] for r in simili if r["cop_acs"] is not None]
         out[g["giorno"]] = {"el": round(el, 2), "n": len(simili), "esterna": g["esterna"],
                             "cop_casa": round(_mediana(cc), 2) if len(cc) >= TIP_MIN_SIMILI else None,
                             "cop_acs": round(_mediana(ca), 2) if len(ca) >= TIP_MIN_SIMILI else None,
-                            "sopra": bool(tot(g) > el * TIP_SOPRA and tot(g) - el >= TIP_SOPRA_MIN_KWH)}
+                            "sopra": bool(el_totale(g) > el * TIP_SOPRA and el_totale(g) - el >= TIP_SOPRA_MIN_KWH)}
     return out
 
 
@@ -2204,16 +2225,16 @@ def csv_esporta(app, q):
         tol = tolleranza(app)
         e = calcola_efficienza(app.db, da, ora, tol, ora)
         prezzo = prezzo_kwh(app)
-        w.writerow(["giorno", "energia_casa_kWh", "energia_acqua_kWh", "energia_standby_kWh", "calore_casa_kWh",
+        w.writerow(["giorno", "energia_casa_kWh", "energia_acqua_kWh", "energia_sbrinamento_kWh", "energia_standby_kWh", "calore_casa_kWh",
                     "calore_acqua_kWh", "COP", "COP_casa", "COP_acqua", "ore_casa", "ore_acqua", "esterna_media_C"]
                    + (["costo_euro"] if prezzo > 0 else []))
         for g in e["giorni"]:
-            riga = [g["giorno"], num_it(g["el_casa"]), num_it(g["el_acs"]), num_it(g["el_riposo"]),
+            riga = [g["giorno"], num_it(g["el_casa"]), num_it(g["el_acs"]), num_it(g["el_sbr"]), num_it(g["el_riposo"]),
                     num_it(g["calore_casa"]), num_it(g["calore_acs"]), num_it(g["cop"]), num_it(g["cop_casa"]),
                     num_it(g["cop_acs"]), num_it(round(g["min_casa"] / 60, 2)), num_it(round(g["min_acs"] / 60, 2)),
                     num_it(g["esterna"])]
             if prezzo > 0:
-                riga.append(num_it(round((g["el_casa"] + g["el_acs"] + g["el_riposo"]) * prezzo, 2)))
+                riga.append(num_it(round(el_totale(g) * prezzo, 2)))
             w.writerow(riga)
         nome = f"pdc-giorni-{time.strftime('%d-%m-%Y', lt)}.csv"
     return ("\ufeff" + out.getvalue()).encode("utf-8"), nome
