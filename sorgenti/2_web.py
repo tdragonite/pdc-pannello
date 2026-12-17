@@ -1103,10 +1103,29 @@ def _celle_sql(db, serie, da, a, funz):
 
 # VENT-INIZIO  (indicazione «puoi chiudere»: si toglie con tutto cio' che e' marcato VENT, vedi docs/ventilazione-rimozione.md)
 VENT_DOPO = 2700       # secondi: l'indicazione resta ancora 45 minuti dopo la fine della finestra rilevata (il calo di temperatura finisce prima di quando si chiude davvero)
-VENT_FERMA = 600       # secondi di umidita' ferma (a meno di 1 punto dal minimo) dopo i quali si puo' chiudere (10 minuti)
+VENT_FERMA = 600       # secondi di umidita' ferma (a meno di 1 punto dal minimo): se poi risale, le finestre sono chiuse (10 minuti)
+VENT_MIN = 900         # secondi dall'inizio: prima non si dice «chiudi» (i sensori non vedono niente nei primi 8-10 minuti)
+VENT_RESA = 0.4        # g/m3 tolti in 10 minuti, almeno, nel momento migliore dell'apertura: sotto, non c'e' un massimo di cui fidarsi
+VENT_RALLENTA = 0.4    # «chiudi» quando l'acqua tolta negli ultimi 10 minuti scende sotto questa parte del suo massimo (misurato il 17-12-2026 sulle 43 aperture: 80% dell'umidita' togliibile)
 VENT_CALO = 2          # punti di umidita' persi dall'apertura: sotto, non c'e' niente da dire
 VENT_CALDO = 0.2       # °C: se la temperatura di casa risale di tanto dal suo minimo dall'apertura, le finestre sono chiuse
 VENT_MARGINE = 0.4    # g/m3: se in casa l'acqua nell'aria e' a questo punto da quella esterna, ventilare non asciuga piu'
+
+
+def _rallenta(H, T, da, ora):
+    """True se l'acqua tolta all'aria di casa (g/m3) negli ultimi 10 minuti e' scesa sotto VENT_RALLENTA del massimo di questa apertura:
+    la soglia si adatta da sola alla casa e al tempo. H e T sono liste (ts, valore) di umidita' e temperatura di casa."""
+    if ora - da < VENT_MIN or not T or not H:
+        return False
+    Ts, Hs = [x[0] for x in T], [x[0] for x in H]
+    def acqua(t):
+        i, k = bisect.bisect_right(Ts, t) - 1, bisect.bisect_right(Hs, t) - 1
+        return umidita_assoluta(T[i][1], H[k][1]) if i >= 0 and k >= 0 else None
+    tolta = [a - b for t, _ in T if da + 600 <= t <= ora for a, b in [(acqua(t - 600), acqua(t))] if a is not None and b is not None]
+    if not tolta or max(tolta) < VENT_RESA:
+        return False
+    picco = max(tolta)
+    return any(x <= VENT_RALLENTA * picco for x in tolta[tolta.index(picco):])     # una volta rallentata resta «chiudi»: il badge non balla
 
 
 def vent_stato(db, ora, um_est=None, t_est=None, t_casa=None):
@@ -1126,7 +1145,8 @@ def vent_stato(db, ora, um_est=None, t_est=None, t_casa=None):
     ora_v = serie[-1][1]
     if v0 - minimo < VENT_CALO:                                # niente calo: non c'e' niente da dire
         return None
-    T = [x[1] for x in q_serie(db, "casa.temperatura", da, ora)]
+    Tq = q_serie(db, "casa.temperatura", da - 120, ora)
+    T = [x[1] for x in Tq if x[0] >= da]
     if len(T) > 1 and T[-1] >= min(T) + VENT_CALDO:            # la temperatura e' risalita: finestre chiuse (l'umidita' intanto puo' calare ancora, perche' l'aria si scalda)
         return None
     ferma, n = 0, len(serie)
@@ -1142,7 +1162,7 @@ def vent_stato(db, ora, um_est=None, t_est=None, t_casa=None):
         return None
     pari = (um_est is not None and t_est is not None and t_casa is not None
             and umidita_assoluta(t_casa, ora_v) <= umidita_assoluta(t_est, um_est) + VENT_MARGINE)
-    return {"s": "chiudi" if ferma >= VENT_FERMA or pari else "corso", "um": ora_v, "calo": round(v0 - ora_v), "min": int(ferma // 60), "da": da}
+    return {"s": "chiudi" if pari or _rallenta(H, Tq, da, ora) else "corso", "um": ora_v, "calo": round(v0 - ora_v), "da": da}
 # VENT-FINE
 
 

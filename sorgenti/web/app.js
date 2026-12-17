@@ -250,7 +250,7 @@ const VENT_COL = {corso: 'on', chiudi: 'acceso'};      // colori dei badge esist
 function ventBox(v) {
   const ic = `<svg viewBox="-8 -6.5 16 13" width="16" height="13" fill="none" stroke="#fff" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${FIN_PATH}"/></svg>`;
   const t = v.s === 'chiudi' ? 'Puoi chiudere' : 'Finestre aperte';      // senza la percentuale: c'e' gia' sopra, nella card
-  const tip = v.s === 'chiudi' ? `L'umidità in casa è ferma da circa ${v.min} min (−${v.calo} punti da quando hai aperto): ormai non scende più.` : `Umidità in casa ${num(v.um, 0)}%, −${v.calo} punti da quando hai aperto: sta ancora scendendo.`;
+  const tip = v.s === 'chiudi' ? `L'umidità in casa (−${v.calo} punti da quando hai aperto) ormai scende molto più piano di prima: stare aperti serve a poco.` : `Umidità in casa ${num(v.um, 0)}%, −${v.calo} punti da quando hai aperto: sta ancora scendendo.`;
   return `<span class="ora-n" title="${tip}">${ic}<span class="badge ${VENT_COL[v.s]}">${t}</span></span>`;
 }
 // VENT-FINE
