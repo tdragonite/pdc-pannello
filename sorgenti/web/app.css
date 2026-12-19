@@ -60,6 +60,8 @@ main{min-width:0;padding:22px 26px 40px}
 .avviso{--c:var(--c-bad);padding:11px 14px;border-radius:12px;margin:10px 0;font-size:14px;line-height:1.4;text-align:left;
   background:rgba(var(--c),.09);border:1px solid rgba(var(--c),.3)}
 .avviso.warn{--c:var(--c-en)}
+.card>.avviso:last-child,.card>:last-child>.avviso:last-child{margin-bottom:3px}      /* in fondo alla scheda basta il suo margine interno */
+.card>.nota-sez:last-child:has(>.avviso){margin-bottom:0}
 .avviso>b{display:block;color:rgb(var(--c))}
 .avviso>span{display:block;margin-top:2px;color:var(--mut);overflow-wrap:anywhere}
 .avviso>span::first-letter{text-transform:uppercase}
