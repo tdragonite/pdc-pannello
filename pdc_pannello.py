@@ -24,7 +24,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.30.7"
+VERSIONE = "0.30.8"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import argparse
@@ -2918,6 +2918,8 @@ main{min-width:0;padding:22px 26px 40px}
 .avviso.warn{--c:var(--c-en)}
 .card>.avviso:last-child,.card>:last-child>.avviso:last-child{margin-bottom:3px}      /* in fondo alla scheda basta il suo margine interno */
 .card>.nota-sez:last-child:has(>.avviso){margin-bottom:0}
+.fsv-edit>.avviso{margin:0}      /* lo spazio lo dà già il gap del riquadro di modifica */
+.fsv-edit>.avviso+.azioni{margin-top:2px}
 .avviso>b{display:block;color:rgb(var(--c))}
 .avviso>span{display:block;margin-top:2px;color:var(--mut);overflow-wrap:anywhere}
 .avviso>span::first-letter{text-transform:uppercase}
@@ -4603,8 +4605,8 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
-  {v: '0.30.7', quando: '19 dicembre 2026', titolo: 'Meno vuoto sotto gli avvisi', righe: [
-    ['s', 'Riquadro in fondo a una scheda', 'Lo spazio sotto è dimezzato.'],
+  {v: '0.30.8', quando: '19 dicembre 2026', titolo: 'Meno vuoto sotto gli avvisi', righe: [
+    ['s', 'Riquadro in fondo a una scheda', 'Lo spazio sotto è dimezzato; nei riquadri di modifica niente più vuoto doppio.'],
   ]},
   {v: '0.30.6', quando: '19 dicembre 2026', titolo: 'Avvisi tutti uguali', righe: [
     ['s', 'Riquadro per i problemi', 'Avvisi ed errori con un testo hanno ora lo stesso riquadro in tutto il pannello: titolo colorato e motivo sotto, senza ripetere il nome. Le frasi finiscono col punto.'],
