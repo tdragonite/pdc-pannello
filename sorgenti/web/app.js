@@ -33,6 +33,8 @@ const ICONE = {
 const COL = {casa: '#ff6b57', acs: '#4da3ff', sbr: '#f2c94c', riposo: '#3a4558', nodati: 'url(#tratti)'};
 const NOMI_BREVI = {casa: 'Risc.', acs: 'Acqua', sbr: 'Sbrin.', riposo: 'Riposo', nodati: 'Nessun dato'};
 const NOMI = {casa: 'Riscaldamento casa', acs: 'Acqua calda', sbr: 'Sbrinamento', riposo: 'Riposo', nodati: 'Nessun dato'};
+const PC = matchMedia('(min-width:761px)');      // nomi interi su computer, corti sul telefono
+const nomeModo = k => !PC.matches ? NOMI_BREVI[k] : k === 'casa' ? 'Riscaldamento' : NOMI[k];
 const FIN_PATH = 'M-3.2 -4.7H3.2V4.7H-3.2zM-3.2 -4.7L-7.2 -5.8V5.8L-3.2 4.7M-7.2 0H-3.2M3.2 -4.7L7.2 -5.8V5.8L3.2 4.7M7.2 0H3.2';   // disegno della finestrella (icona nei grafici e nei riquadri)
 
 const leggiHash = () => location.hash.replace('#/', '').split('/');     // «#/impostazioni/avvisi» -> ['impostazioni', 'avvisi']
@@ -227,20 +229,20 @@ function disegna() {
 
 function timeline(m, da, a) {
   const W = 1000, H = 46, span = Math.max(1, a - da);
-  const rects = m.segmenti.map(([s0, s1, mo]) =>
+  const rects = [...m.segmenti].sort((x, y) => (x[2] === 'sbr') - (y[2] === 'sbr')).map(([s0, s1, mo]) =>   // sbrinamenti disegnati per ultimi: uno breve non viene coperto
     `<rect x="${((s0 - da) / span * W).toFixed(2)}" width="${Math.max(1.5, (s1 - s0) / span * W).toFixed(2)}" height="${H}" fill="${COL[mo]}"/>`).join('');
   html('tl', `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><defs><pattern id="tratti" width="12" height="12" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="12" height="12" fill="#161e2c"/><rect width="5" height="12" fill="#26324a"/></pattern></defs>${rects}</svg>`);
   const f = span > 36 * 3600 ? dm : hhmm;
   html('assi', [0, 1, 2, 3, 4, 5].map(i => `<span>${f(da + span * i / 5)}</span>`).join(''));
   const mi = m.minuti, parti = [];
-  if (mi.casa) parti.push(`<span><b style="color:var(--casa)">${durata(mi.casa)}</b> risc.</span>`);
-  if (mi.acs) parti.push(`<span><b style="color:var(--acs)">${durata(mi.acs)}</b> acqua</span>`);
-  if (mi.sbr) parti.push(`<span><b style="color:var(--sbr)">${durata(mi.sbr)}</b> sbrin.</span>`);
+  if (mi.casa) parti.push(`<span><b style="color:var(--casa)">${durata(mi.casa)}</b> ${nomeModo('casa').toLowerCase()}</span>`);
+  if (mi.acs) parti.push(`<span><b style="color:var(--acs)">${durata(mi.acs)}</b> ${nomeModo('acs').toLowerCase()}</span>`);
+  if (mi.sbr) parti.push(`<span><b style="color:var(--sbr)">${durata(mi.sbr)}</b> ${nomeModo('sbr').toLowerCase()}</span>`);
   parti.push(`<span><b>${durata(mi.riposo)}</b> riposo</span>`);
   html('tl-riep', parti.join(''));
   const pres = new Set(m.segmenti.map(s => s[2]));   // «Sbrin.» e «Nessun dato» solo se compaiono nella barra: cosi' la legenda sta su una riga anche su iPhone
   html('tl-leg', ['casa', 'acs', 'sbr', 'riposo', 'nodati'].filter(k => pres.has(k) || k === 'casa' || k === 'acs' || k === 'riposo')
-    .map(k => `<span><i style="background:${k === 'nodati' ? '#2a3547' : COL[k]}"></i>${NOMI_BREVI[k]}</span>`).join(''));
+    .map(k => `<span><i style="background:${k === 'nodati' ? '#2a3547' : COL[k]}"></i>${nomeModo(k)}</span>`).join(''));
   const w = $('#tlw');
   w._m = {m, da, span};
 }
@@ -796,16 +798,16 @@ function legEf(k, i) {
   const d = EF.d, on = i != null, sp = (st, nome, v, ph) => `<span><i ${st}></i>${nome}${on ? v : ph}</span>`;
   if (k === 'en') {
     const g = on ? d.giorni[i] : {}, tp = tipici(d), t = on && tp ? tp[g.giorno] : null;   // i valori dei 4 segmenti li dice l'etichetta sul grafico: cosi' la legenda sta su una riga anche su iPhone
-    return sp('style="background:var(--casa)"', 'Risc.', '', '') + sp('style="background:var(--acs)"', 'Acqua', '', '') + sp('style="background:var(--sbr)"', 'Sbrin.', '', '') + sp('style="background:#3a4558"', 'Standby', '', '') +
+    return sp('style="background:var(--casa)"', nomeModo('casa'), '', '') + sp('style="background:var(--acs)"', nomeModo('acs'), '', '') + sp('style="background:var(--sbr)"', nomeModo('sbr'), '', '') + sp('style="background:#3a4558"', 'Standby', '', '') +
       (tp ? sp('class="tp"', 'Tipico', vEf(t && t.el, 'kWh'), vuotoEf('kWh')) + '<span><i class="an"></i>Sopra il normale</span>' : '');
   }
   if (k === 'cop') {
     const g = on ? d.giorni[i] : {}, t = on && tipici(d) ? tipici(d)[g.giorno] : null;
-    return sp('style="background:var(--casa)"', 'Risc.', vEf(g.cop_casa, '', 2), vuotoEf('', 2)) + sp('style="background:var(--acs)"', 'Acqua', vEf(g.cop_acs, '', 2), vuotoEf('', 2)) +
+    return sp('style="background:var(--casa)"', nomeModo('casa'), vEf(g.cop_casa, '', 2), vuotoEf('', 2)) + sp('style="background:var(--acs)"', nomeModo('acs'), vEf(g.cop_acs, '', 2), vuotoEf('', 2)) +
       (tipici(d) ? sp('class="tp2"', 'Tipico', vEf(t && (t.cop_casa != null ? t.cop_casa : t.cop_acs), '', 2), vuotoEf('', 2)) : '');
   }
   const b = on ? EF.bin.bins[i] : null, f = m => b == null ? null : ((d.bins[m].find(x => x.da === b) || {}).cop);
-  return sp('style="background:var(--casa)"', 'Risc.', vEf(f('casa'), '', 2), vuotoEf('', 2)) + sp('style="background:var(--acs)"', 'Acqua', vEf(f('acs'), '', 2), vuotoEf('', 2));
+  return sp('style="background:var(--casa)"', nomeModo('casa'), vEf(f('casa'), '', 2), vuotoEf('', 2)) + sp('style="background:var(--acs)"', nomeModo('acs'), vEf(f('acs'), '', 2), vuotoEf('', 2));
 }
 function cursoreEf(svg, e) {
   const k = svg.dataset.ef, c = EF[k]; if (!c || !c.xs.length) return;
@@ -1186,6 +1188,13 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.30.5', quando: '19 dicembre 2026', titolo: 'Nomi interi su computer', righe: [
+    ['s', 'Riquadro «Per» sul telefono', 'In «Compressore e circuito», «Riscaldamento + acqua calda» usciva dalla casella: ora sta su una riga sua.'],
+    ['s', 'Legende e riepiloghi', 'Su computer i nomi sono scritti per intero (Riscaldamento, Acqua calda, Sbrinamento); sul telefono restano corti.'],
+  ]},
+  {v: '0.30.4', quando: '19 dicembre 2026', titolo: 'Sbrinamenti brevi sulla barra', righe: [
+    ['s', 'Modo di funzionamento', 'Uno sbrinamento corto non compariva sulla barra: ora è disegnato in giallo con i suoi orari veri. Energia e COP si calcolano come prima.'],
+  ]},
   {v: '0.30.3', quando: '17 dicembre 2026', titolo: 'Legenda dei modi su una riga', righe: [
     ['s', 'Zoom da trackpad molto più veloce', 'In Safari il pizzico faceva un solo scatto minuscolo a ogni gesto, perché il grafico veniva ridisegnato a metà del gesto. Ora durante il pizzico il grafico si ingrandisce in anteprima e il ridisegno vero arriva a fine gesto.'],
     ['s', 'Legenda sotto la barra', 'Nomi corti, e «Sbrinamento» e «Nessun dato» compaiono solo se nel periodo ci sono davvero: sull’iPhone la legenda sta su una riga.'],
@@ -1596,17 +1605,17 @@ function disegnaEfficienza(d) {
   <div class="cards c5">
     <article class="card acc" style="--acc:var(--est)"><div class="ch"><span class="et">COP medio</span></div>
       <div class="val"><div class="n"><span>${copT(t.cop, t.dt_casa, t.dt_acs)}</span></div></div>
-      <div class="sub"><span>Risc. <b>${copT(t.cop_casa, t.dt_casa)}</b></span><span>Acqua <b>${copT(t.cop_acs, t.dt_acs)}</b></span></div>${rigaConf(d, t.cop, pt.cop, cop, 'su', 0.1)}</article>
+      <div class="sub"><span>${nomeModo('casa')} <b>${copT(t.cop_casa, t.dt_casa)}</b></span><span>${nomeModo('acs')} <b>${copT(t.cop_acs, t.dt_acs)}</b></span></div>${rigaConf(d, t.cop, pt.cop, cop, 'su', 0.1)}</article>
     <article class="card acc" style="--acc:var(--en)"><div class="ch"><span class="et">Energia elettrica</span></div>
       <div class="val"><div class="n"><span>${fm(t.el_casa + t.el_acs + t.el_sbr + t.el_riposo)}</span><i>kWh</i></div></div>
-      <div class="sub"><span>Risc. <b>${fm(t.el_casa)}</b></span><span>Acqua <b>${fm(t.el_acs)}</b></span><span>Sbrin. <b>${fm(t.el_sbr)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
+      <div class="sub"><span>${nomeModo('casa')} <b>${fm(t.el_casa)}</b></span><span>${nomeModo('acs')} <b>${fm(t.el_acs)}</b></span><span>${nomeModo('sbr')} <b>${fm(t.el_sbr)}</b></span><span>Standby <b>${fm(t.el_riposo)}</b></span>${d.prezzo_kwh > 0 ? `<span><span class="come-b" data-come="eur" role="button" tabindex="0" aria-expanded="false">Costo stimato</span> <b>${euro((t.el_casa + t.el_acs + t.el_riposo) * d.prezzo_kwh)}</b></span>` : ''}</div>${d.prezzo_kwh > 0 ? `<p class="come-t" id="come-eur" hidden><span class="nw">Riscaldamento <b>${euro(t.el_casa * d.prezzo_kwh)}</b></span><span class="nw">Acqua calda <b>${euro(t.el_acs * d.prezzo_kwh)}</b></span><span class="nw">Standby <b>${euro(t.el_riposo * d.prezzo_kwh)}</b></span></p>` : ''}${rigaConf(d, t.el_casa + t.el_acs + t.el_riposo, pt.el_casa + pt.el_acs + pt.el_riposo, v => fm(v) + ' kWh', 'giu', 1)}</article>
     ${meseCosto(d.mese)}
     <article class="card acc" style="--acc:var(--casa)"><div class="ch"><span class="et">Calore prodotto${{stimato: ' (stima)', 'in parte': ' (in parte stimato)'}[d.calore] || ''}</span></div>
       <div class="val"><div class="n"><span>${fm(t.calore_casa + t.calore_acs)}</span><i>kWh</i></div></div>
-      <div class="sub"><span>Risc. <b>${fm(t.calore_casa)}</b></span><span>Acqua <b>${fm(t.calore_acs)}</b></span></div>${rigaConf(d, t.calore_casa + t.calore_acs, pt.calore_casa + pt.calore_acs, v => fm(v) + ' kWh', '', 1)}</article>
+      <div class="sub"><span>${nomeModo('casa')} <b>${fm(t.calore_casa)}</b></span><span>${nomeModo('acs')} <b>${fm(t.calore_acs)}</b></span></div>${rigaConf(d, t.calore_casa + t.calore_acs, pt.calore_casa + pt.calore_acs, v => fm(v) + ' kWh', '', 1)}</article>
     <article class="card acc" style="--acc:var(--acs)"><div class="ch"><span class="et">Ore di funzionamento</span></div>
       <div class="val"><div class="n"><span>${fm(t.ore_casa + t.ore_acs)}</span><i>h</i></div></div>
-      <div class="sub"><span>Risc. <b>${fm(t.ore_casa)}</b></span><span>Acqua <b>${fm(t.ore_acs)}</b></span></div>${rigaConf(d, t.ore_casa + t.ore_acs, pt.ore_casa + pt.ore_acs, v => fm(v) + ' h', '', 0.5)}</article>
+      <div class="sub"><span>${nomeModo('casa')} <b>${fm(t.ore_casa)}</b></span><span>${nomeModo('acs')} <b>${fm(t.ore_acs)}</b></span></div>${rigaConf(d, t.ore_casa + t.ore_acs, pt.ore_casa + pt.ore_acs, v => fm(v) + ' h', '', 0.5)}</article>
   </div>
   ${notaConf(d)}
   <ul class="nota-cv alto"><li><i class="in"></i><span>${d.calore === 'misurato' ? 'Il calore è quello misurato dalla pompa.' : d.calore === 'in parte' ? 'Il calore è misurato dalla pompa; dove il dato manca è stimato.' : 'Il calore è una stima, non una misura.'} <button type="button" class="come-b" data-come="calc" aria-expanded="false">Come si calcola</button></span></li></ul>
@@ -1686,7 +1695,7 @@ function barreGiorni(giorni, W, tip, tel) {
   EF.en = {xs: giorni.map((_, i) => cx(i)), lab: giorni.map(giornoBreve), L, pw, T,
     // etichetta = valore del segmento (rosso, blu, standby) sotto il dito; sopra la barra niente (il totale e' gia' scritto sulla barra)
     seg: (i, yy) => { const g = giorni[i]; let y0 = Y(0);
-      for (const [k, nome] of [['el_riposo', 'Standby'], ['el_sbr', 'Sbrin.'], ['el_acs', 'Acqua'], ['el_casa', 'Risc.']]) { const h = g[k] / sc.hi * ph; if (yy >= y0 - h || k === 'el_riposo' && yy >= y0) return `${nome} ${num(g[k], 1)} kWh`; y0 -= h; }
+      for (const [k, nome] of [['el_riposo', 'Standby'], ['el_sbr', nomeModo('sbr')], ['el_acs', nomeModo('acs')], ['el_casa', nomeModo('casa')]]) { const h = g[k] / sc.hi * ph; if (yy >= y0 - h || k === 'el_riposo' && yy >= y0) return `${nome} ${num(g[k], 1)} kWh`; y0 -= h; }
       return null; }};
   s += grigliaY(sc, Y, L, W, R);
   giorni.forEach((g, i) => {

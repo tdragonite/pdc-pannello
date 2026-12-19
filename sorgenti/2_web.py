@@ -252,7 +252,8 @@ MODI_ESTENSIONE = 6 * 3600     # quanto si guarda oltre i bordi della finestra p
 def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
     """Cosa stava facendo la pdc, a intervalli di 5 minuti.
     casa = riscaldamento casa, acs = acqua calda, sbr = sbrinamento, riposo, nodati.
-    Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA; con lo sbrinamento acceso per piu' di meta' cella il tratto e' «sbr»."""
+    Il compressore (Hz) dice SE lavora, la valvola deviatrice dice PER COSA; Lo sbrinamento: nei calcoli (estendi=False) vale la cella intera se e' acceso per piu' di meta'; per il grafico (estendi=True)
+    il tratto «sbr» ha gli orari veri, anche se dura meno di una cella."""
     ora = int(ora or time.time())
     a = min(int(a), ora)
     da = int(da)
@@ -288,32 +289,52 @@ def calcola_modi(db, da, a, tolleranza=150, ora=None, passo=None, estendi=True):
             modo = "riposo"
         if campione is not None:
             noto = (min(fine, a), modo)
-        if modo in ("casa", "acs") and sum(max(0, min(fine, y) - max(cella, x)) for x, y in sbr) * 2 > passo:
+        if not estendi and modo in ("casa", "acs") and sum(max(0, min(fine, y) - max(cella, x)) for x, y in sbr) * 2 > passo:
             modo = "sbr"      # lo sbrinamento non e' ne' riscaldamento ne' acqua calda: la sua energia non entra nei COP
         celle.append((cella, min(fine, a), modo))
         cella = fine
+    if estendi:
+        celle = _ritaglia_sbrinamenti(celle, sbr)
     segmenti = []
     for c0, c1, m in celle:
         if segmenti and segmenti[-1][2] == m:
             segmenti[-1][1] = c1
         else:
-            segmenti.append([max(c0, da), c1, m])
+            if c1 > da:
+                segmenti.append([max(c0, da), c1, m])
     minuti = {m: 0 for m in MODI}
     for s0, s1, m in segmenti:
         minuti[m] += round((s1 - s0) / 60)
     reali = [[s0, s1] for s0, s1, _ in segmenti]    # inizio e fine veri di ogni tratto (diversi solo per il primo e l'ultimo, tagliati dalla finestra)
     if segmenti and estendi:
         s0, s1, m = segmenti[0]
-        if s0 <= da and m != "nodati":
+        if s0 <= da and m not in ("nodati", "sbr"):
             prima = calcola_modi(db, da - MODI_ESTENSIONE, s1, tolleranza, ora, passo, False)["segmenti"]
             if prima and prima[-1][2] == m:
                 reali[0][0] = prima[-1][0]
         s0, s1, m = segmenti[-1]
-        if s1 >= a and a < ora and m != "nodati":
+        if s1 >= a and a < ora and m not in ("nodati", "sbr"):
             dopo = calcola_modi(db, s0, min(a + MODI_ESTENSIONE, ora), tolleranza, ora, passo, False)["segmenti"]
             if dopo and dopo[0][2] == m:
                 reali[-1][1] = dopo[0][1]
+        for i, (s0, s1, m) in enumerate(segmenti):    # uno sbrinamento tagliato dalla finestra: nel tooltip gli orari interi
+            if m == "sbr":
+                reali[i] = next(([x, y] for x, y in sbr if x < s1 and y > s0), [s0, s1])
     return {"segmenti": segmenti, "minuti": minuti, "reali": reali, "gruppi": gruppi_riscaldamento(segmenti, reali)}
+
+
+def _ritaglia_sbrinamenti(celle, sbr):
+    """Spezza le celle (inizio, fine, modo) sugli orari veri degli sbrinamenti: la parte coperta diventa «sbr»."""
+    for x, y in sbr:
+        nuove = []
+        for c0, c1, m in celle:
+            i, f = max(c0, x), min(c1, y)
+            if i >= f:
+                nuove.append((c0, c1, m))
+                continue
+            nuove += [p for p in ((c0, i, m), (i, f, "sbr"), (f, c1, m)) if p[0] < p[1]]
+        celle = nuove
+    return celle
 
 
 def tolleranza(app):
