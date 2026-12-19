@@ -14,6 +14,10 @@ const num = (v, d = 1) => (v == null || isNaN(v)) ? '—' : Number(v).toLocaleSt
 const gr = v => v == null ? '—' : num(v) + '°';
 const hhmm = t => new Date(t * 1000).toLocaleTimeString('it-IT', {hour: '2-digit', minute: '2-digit'});
 // scritta sotto i valori di una card, nel box colorato dei badge (bad = rosso, warn = giallo)
+// ogni frase mostrata finisce col punto, anche se arriva senza (dal server o da un servizio)
+const punto = s => /[.!?…:](<\/[^>]+>|\s)*$/.test(s) ? s : s + '.';
+// riquadro di ogni problema o avvertenza con un testo: titolo colorato e motivo sotto ('testo' è HTML già protetto)
+const boxAvviso = (titolo, testo, livello = 'warn') => `<div class="avviso ${livello}"><b>${titolo}</b><span>${punto(testo)}</span></div>`;
 const avviso = (t, col) => `<span class="ora-n"><span class="badge on" style="--acc:var(--${col})">${t}</span></span>`;
 const dm = t => new Date(t * 1000).toLocaleString('it-IT', {day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit'});
 const durata = m => m < 90 ? `${m} min` : `${num(m / 60, 1)} h`;
@@ -151,7 +155,7 @@ function scheletro() {
   <div class="grid2">
     <div class="colonna">
       <article class="card"><div class="ch"><h2>Stato del sistema</h2><span id="cmd-lock"></span></div><div class="righe" id="sistema"></div></article>
-      <article class="card"><div class="ch"><h2>Compressore e circuito</h2><span class="et" id="prest-et"></span></div><div class="tiles" id="prest"></div><p class="nota-sez" id="prest-rit"></p></article>
+      <article class="card"><div class="ch"><h2>Compressore e circuito</h2><span class="et" id="prest-et"></span></div><div class="tiles" id="prest"></div><div class="nota-sez" id="prest-rit"></div></article>
     </div>
     <article class="card curva"><div class="ch"><h2>Curva climatica</h2><span class="et" id="curva-zona">Zona 1</span></div><div id="curva"></div></article>
   </div>`;
@@ -338,11 +342,11 @@ function sistema(d) {
 
 function notaRefresh(f) {
   if (!f || !f.attivo) return '';
-  const col = f.stato === 'permesso' || f.stato === 'errore' ? 'var(--warn,#ffc83d)' : f.stato === 'attivo' ? 'var(--ok,#62eba6)' : 'var(--mut2)';
+  const col = f.stato === 'attivo' ? 'var(--ok,#62eba6)' : 'var(--mut2)';
+  if (f.stato === 'permesso') return boxAvviso('Refresh fermo', esc(f.messaggio || 'manca il permesso di comando'));
+  if (f.stato === 'errore') return boxAvviso('Refresh in pausa', esc(f.messaggio || 'errore'));
   const t = f.stato === 'attivo' ? `refresh attivo ogni ${f.ogni} s`
     : f.stato === 'a riposo' ? 'refresh pronto (parte quando la pompa lavora)'
-    : f.stato === 'permesso' ? 'refresh fermo: ' + (f.messaggio || 'manca il permesso di comando')
-    : f.stato === 'errore' ? 'refresh in pausa: ' + (f.messaggio || 'errore')
     : 'refresh attivo';
   return `<span class="rf"><i style="background:${col}"></i>${esc(t)}</span>`;
 }
@@ -1188,6 +1192,12 @@ const CL_BREVE = [
 ];
 const CL_IC = {server: '☁', euro: '€', refresh: '↻', ora: '◷', tipici: '≈', avviso: '!', sbr: '❄', login: '🔑', plugin: '🧩', reg: '✎', boost: '⚡', indietro: '⇤', fin: '▣', webhook: '⇄'};
 const CHANGELOG = [
+  {v: '0.30.6', quando: '19 dicembre 2026', titolo: 'Avvisi tutti uguali', righe: [
+    ['s', 'Riquadro per i problemi', 'Avvisi ed errori con un testo hanno ora lo stesso riquadro in tutto il pannello: titolo colorato e motivo sotto, senza ripetere il nome. Le frasi finiscono col punto.'],
+  ]},
+  {v: '0.30.6', quando: '19 dicembre 2026', titolo: 'Avvisi del refresh più corti', righe: [
+    ['s', 'Compressore e circuito', 'Gli avvisi del refresh sono più corti e, se vanno a capo, si dividono in righe equilibrate col pallino sulla prima.'],
+  ]},
   {v: '0.30.5', quando: '19 dicembre 2026', titolo: 'Nomi interi su computer', righe: [
     ['s', 'Riquadro «Per» sul telefono', 'In «Compressore e circuito», «Riscaldamento + acqua calda» usciva dalla casella: ora sta su una riga sua.'],
     ['s', 'Legende e riepiloghi', 'Su computer i nomi sono scritti per intero (Riscaldamento, Acqua calda, Sbrinamento); sul telefono restano corti.'],
@@ -1558,7 +1568,7 @@ const notaTip = d => tipici(d) ? '' : ' Il consumo «tipico» nei grafici compar
 // avviso di Confronta: sta in cima alla pagina, sotto «Aggiornato», cosi' si vede appena premi il tasto
 function avvisoConf(d) {
   if (!S.confronto || !d.prec || d.prec.completo) return '';
-  return `<div class="avviso warn"><span><i class="in"></i></span><div>Il pannello non ha ancora dati per tutto il periodo di confronto (${esc(dataLunga(d.prec.da))} – ${esc(dataLunga(d.prec.a))}): il confronto comparirà quando ci saranno.${notaTip(d)}</div></div>`;
+  return boxAvviso('Confronto non ancora disponibile', `Il pannello non ha ancora dati per tutto il periodo di confronto (${esc(dataLunga(d.prec.da))} – ${esc(dataLunga(d.prec.a))}): il confronto comparirà quando ci saranno.${notaTip(d)}`);
 }
 function notaConf(d) {
   if (!S.confronto || !d.prec || !d.prec.completo) return '';
@@ -1599,7 +1609,7 @@ function disegnaEfficienza(d) {
   const copT = (v, ...dt) => cop(v) === '—' || !copApprossimato(d, ...dt) ? cop(v) : '~' + cop(v);   // «~» se il salto termico e' piccolo: COP approssimato
   const pt = d.prec ? d.prec.tot : {};
   const cov = d.copertura, bassa = [cov.casa, cov.acs].some(v => v != null && v < 80);
-  const avvDati = bassa || nodati > 120 ? `<div class="avviso warn"><span>⚠️</span><div>Dati incompleti${bassa ? `: per il calcolo del COP ho potenza e portata solo per il ${Math.min(cov.casa ?? 100, cov.acs ?? 100)}% del tempo di funzionamento` : ''}${nodati > 120 ? ` (mancano circa ${durata(nodati)} di dati nel periodo)` : ''}. I valori sono più bassi o meno precisi del reale.</div></div>` : '';
+  const avvDati = bassa || nodati > 120 ? boxAvviso('Dati incompleti', `${bassa ? `Per il calcolo del COP ho potenza e portata solo per il ${Math.min(cov.casa ?? 100, cov.acs ?? 100)}% del tempo di funzionamento` : ''}${nodati > 120 ? ` ${bassa ? '(mancano' : 'Mancano'} circa ${durata(nodati)} di dati nel periodo${bassa ? ')' : ''}` : ''}. I valori sono più bassi o meno precisi del reale.`) : '';
   const html_ = `
   ${avvisoConf(d)}${avvDati}
   <div class="cards c5">
@@ -1789,11 +1799,14 @@ function statoImpostazioni(st) {
   const ok = (v, msg) => v ? pallino('si', 'OK') : pallino('bad', msg || 'Problema');
   return [
     ...(s ? [...(acc ? [riga(`${esc(s.nome)} · accesso`, acc)] : []),
-    riga(`${esc(s.nome)} · ${esc(s.lettura || 'ultima lettura')}`, s.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(s.messaggio)}</small>` : `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`),
+    s.messaggio ? boxAvviso(`${esc(s.nome)} · ${esc(s.lettura || 'ultima lettura')} non riuscita`, esc(s.messaggio), 'errore')
+      : riga(`${esc(s.nome)} · ${esc(s.lettura || 'ultima lettura')}`, `${ok(s.ultimo_ok)}${SEP}<small class="mut">${fa(s.ultimo_ok)}</small>`),
     ...s.righe.map(r => riga(`${esc(s.nome)} · ${esc(r.et)}`, pallino(r.cls, esc(r.testo)) + (r.nota ? `${SEP}<small class="mut">${esc(r.nota)}</small>` : '')))] : []),
-    riga('Netatmo · Smarther', !n.configurato ? pallino('no', 'non configurato') : n.messaggio ? pallino('bad', 'Problema') + `${SEP}<small class="mut">${esc(n.messaggio)}</small>` : `${ok(n.ultimo_ok)}${SEP}<small class="mut">${fa(n.ultimo_ok)}</small>`),
+    n.configurato && n.messaggio ? boxAvviso('Netatmo · Smarther: problema', esc(n.messaggio), 'errore')
+      : riga('Netatmo · Smarther', !n.configurato ? pallino('no', 'non configurato') : `${ok(n.ultimo_ok)}${SEP}<small class="mut">${fa(n.ultimo_ok)}</small>`),
     ...(st.fonte_dal ? [riga('Dati della pompa', `${esc(st.fonte_dal.nome)}${SEP}<small class="mut">dal ${dm(st.fonte_dal.ts)}</small>`)] : []),
-    riga('Telegram', !t.abilitato ? pallino('off', 'spento') : t.problema ? pallino('bad', 'da configurare') + `${SEP}<small class="mut">${esc(t.problema)}</small>` : t.messaggio ? pallino('bad', 'ultimo invio fallito') + `${SEP}<small class="mut">${esc(t.messaggio)}</small>` : pallino('si', 'attivo') + (t.ultimo_ok ? `${SEP}<small class="mut">ultimo messaggio ${fa(t.ultimo_ok)}</small>` : '')),
+    t.abilitato && (t.problema || t.messaggio) ? boxAvviso(t.problema ? 'Telegram da configurare' : 'Telegram: ultimo invio fallito', esc(t.problema || t.messaggio), 'errore')
+      : riga('Telegram', !t.abilitato ? pallino('off', 'spento') : pallino('si', 'attivo') + (t.ultimo_ok ? `${SEP}<small class="mut">ultimo messaggio ${fa(t.ultimo_ok)}</small>` : '')),
     riga('Database', `${num(db.righe, 0)} misure${db.mb != null ? ' · ' + num(db.mb, 1) + ' MB' : ''}${db.dal ? ' <small class="mut">dal ' + dm(db.dal).slice(0, 5) + '</small>' : ''}`),
     riga('Anomalie aperte', st.eventi_aperti ? pallino('bad', st.eventi_aperti) : pallino('si', 'nessuna')),
     riga('Versione', `${esc(st.versione)} <small class="mut">· Python ${esc(st.python)} · acceso da ${daQuanto(st.avviato)}</small>${SEP}<a class="lnk" href="#/changelog">Changelog</a>`),
@@ -1866,7 +1879,7 @@ function editorFsv(r) {
     ${r.nota ? `<small class="mut">${esc(r.nota)}</small>` : ''}
     ${r.limiti ? `<small class="mut">Limiti del manuale: ${esc(r.limiti)}</small>` : ''}
     <small class="mut">Il valore parte dal pannello alla pompa tramite ${esc(S.dati.fonte.nome)}. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
-    ${S.fsvErr ? `<div class="fe-err">${esc(S.fsvErr)}</div>` : ''}
+    ${S.fsvErr ? boxAvviso('Da controllare', esc(S.fsvErr), 'errore') : ''}
     ${bottoniEditor('fsv', 'Cambia nella pompa')}</div>`;
 }
 function rigaFsv(r) {
@@ -1875,7 +1888,7 @@ function rigaFsv(r) {
   const note = [];
   if (r.limiti) note.push(esc(r.limiti));
   const cambio = r.cambio ? `<small class="mut nota-r">visto cambiato il ${esc(dataLunga(r.cambio.ts))} (prima: ${esc(r.cambio.prima)})</small>` : '';
-  const attesa = r.attesa ? `<small class="nota-r in-attesa">in attesa: richiesto ${esc(r.attesa.dopo)} alle ${esc(hhmm(r.attesa.ts))}${r.attesa.vecchia ? ', la pompa non l’ha ancora confermato (controlla sul suo pannello)' : ''}</small>` : '';
+  const attesa = r.attesa ? `<small class="nota-r in-attesa">in attesa: richiesto ${esc(r.attesa.dopo)} alle ${esc(hhmm(r.attesa.ts))}${r.attesa.vecchia ? ', la pompa non l’ha ancora confermato (controlla sul suo pannello).' : ''}</small>` : '';
   const matita = r.modificabile && !S.fuori ? bottoneMatita(`data-fsv-mod="${esc(r.id)}"`, sbl, S.fsvOcc, `Modifica ${esc(r.id)}`, 'Modifica questa impostazione') : '';
   const riga = `<div class="riga"><span><i class="fsv-id">${esc(r.id)}</i>${esc(r.nome)}</span><b><span class="val-c">${esc(r.v)}${fuori}</span>${note.length ? `<small class="mut nota-r nw">${note.join(' · ')}</small>` : ''}${cambio}${attesa}</b>${matita}</div>`;
   return riga + (sbl && S.fsvMod === r.id ? editorFsv(r) : '');
@@ -1971,15 +1984,15 @@ function editorReg(r) {
     <div class="fe-r"><span class="mut">Ora</span><b>${esc(r.testo)}</b></div>
     <div class="fe-r"><span class="mut">Nuovo valore</span><span>${campo}</span></div>
     ${r.lo != null ? `<small class="mut">Limiti della pompa: da ${r.lo} a ${r.hi} ${esc(r.unita)}</small>` : ''}
-    ${opz && opz[2] ? `<small class="avviso-reg">${esc(opz[2])}</small>` : ''}
+    ${opz && opz[2] ? boxAvviso('Attenzione', esc(opz[2])) : ''}
     <small class="mut">Il comando parte dal pannello alla pompa tramite ${esc(S.dati.fonte.nome)}. Poi va riletto: finché la pompa non lo conferma, la riga dice «in attesa».</small>
-    ${S.regErr ? `<div class="fe-err">${esc(S.regErr)}</div>` : ''}
+    ${S.regErr ? boxAvviso('Da controllare', esc(S.regErr), 'errore') : ''}
     ${bottoniEditor('reg', 'Cambia nella pompa')}</div>`;
 }
 function rigaReg(r) {
   if (!r) return '';
   const sbl = Date.now() < S.sbloccoFsv;
-  const attesa = r.attesa ? `<small class="nota-r in-attesa">in attesa: richiesto ${esc(r.attesa.dopo)} alle ${esc(hhmm(r.attesa.ts))}, la pompa non l’ha ancora confermato</small>` : '';
+  const attesa = r.attesa ? `<small class="nota-r in-attesa">in attesa: richiesto ${esc(r.attesa.dopo)} alle ${esc(hhmm(r.attesa.ts))}, la pompa non l’ha ancora confermato.</small>` : '';
   const matita = r.modificabile && !S.fuori ? bottoneMatita(`data-reg-mod="${esc(r.cosa)}"`, sbl, S.regOcc, `Modifica: ${esc(r.nome)}`, 'Modifica') : '';
   return `<div class="riga"><span>${esc(r.nome)}</span><b><span class="val-c">${esc(r.testo)}</span>${attesa}</b>${matita}</div>` + (sbl && S.regMod === r.cosa ? editorReg(r) : '');
 }
@@ -1990,7 +2003,7 @@ function cardRegolazioni(d) {
   const testo = !S.dati.fonte.comanda ? `Qui sotto i valori della pompa. Con ${esc(S.dati.fonte.nome)} per ora non si possono cambiare.`
     : S.fuori ? 'Qui sotto i valori attuali della pompa.'
     : `Per cambiare un valore (qui sotto o negli FSV): «Sblocca modifiche» (restano sbloccate 30 secondi dall’ultima azione), la matita ✎, il nuovo valore e la conferma. La pompa deve poi comunicare il valore nuovo: ${esc(S.dati.fonte.nome)} può metterci un po’, e finché non lo fa la riga dice «in attesa».`;
-  const avviso = S.fuori ? '<div class="avviso warn"><span>⚠️</span><div>Sei collegato da internet: le modifiche (FSV, acqua calda, Boost, modo della pompa) si fanno solo aprendo il pannello dal tunnel SSH.</div></div>' : '';
+  const avviso = S.fuori ? boxAvviso('Sola lettura', 'Sei collegato da internet: le modifiche (FSV, acqua calda, Boost, modo della pompa) si fanno solo aprendo il pannello dal tunnel SSH.') : '';
   return `<article class="card dev"><div class="ch"><h2>Regolazioni</h2>${lock}</div>
     <p class="nota-sez">${testo}</p></article>${avviso}
     <article class="card dev"><div class="ch"><h2>Acqua calda</h2></div>${rigaReg(g.acs_setpoint)}${rigaReg(g.acs_modo)}${rigaBoost(d.boost)}</article>
@@ -2043,15 +2056,15 @@ function rigaBoost(b) {
   const avviaB = S.fuori ? '' : `<button type="button" class="matita" data-boost-apri ${sbl && !S.boostOcc ? '' : 'disabled'} title="${sbl ? 'Avvia un boost' : 'Prima sblocca le modifiche'}" aria-label="Avvia un boost">⚡</button>`;
   if (b.attivo) {
     const t = b.temperatura != null ? ` · ora ${(Math.round(b.temperatura * 10) / 10).toString().replace('.', ',')} °C` : '';
-    const err = b.errore ? `<small class="nota-r in-attesa">${esc(b.errore)}</small>` : '';
-    return `<div class="riga"><span>Boost</span><b><span class="val-c">attivo · obiettivo ${b.obiettivo} °C${t}</span><small class="nota-r">finisce quando l’acqua arriva all’obiettivo, al più tardi alle ${esc(hhmm(b.scade))}; poi torna a ${esc(String(b.sp_prima))} °C e al modo di prima</small>${err}</b>${fermaB}</div>${S.boostErr ? `<div class="fe-err">${esc(S.boostErr)}</div>` : ''}`;
+    const err = b.errore ? boxAvviso('Problema', esc(b.errore), 'errore') : '';
+    return `<div class="riga"><span>Boost</span><b><span class="val-c">attivo · obiettivo ${b.obiettivo} °C${t}</span><small class="nota-r">finisce quando l’acqua arriva all’obiettivo, al più tardi alle ${esc(hhmm(b.scade))}; poi torna a ${esc(String(b.sp_prima))} °C e al modo di prima.</small></b>${fermaB}</div>${err}${S.boostErr ? boxAvviso('Da controllare', esc(S.boostErr), 'errore') : ''}`;
   }
   const riga = `<div class="riga"><span>Boost</span><b><span class="val-c">spento</span></b>${avviaB}</div>`;
   if (!(sbl && S.boostApri)) return riga;
   return riga + `<div class="fsv-edit"><div class="fe-t">Boost acqua calda</div>
     <div class="fe-r"><span class="mut">Temperatura obiettivo</span><span><input type="number" inputmode="numeric" step="1" data-boost-val value="${esc(S.boostVal)}" aria-label="Temperatura obiettivo del boost"> <span class="mut">°C</span></span></div>
     <small class="mut">Come Dwellsee: il pannello alza il setpoint a questo valore e mette il modo «Forzato». Finito il boost (acqua arrivata all’obiettivo, o dopo ${b.massimo_min} minuti al massimo) rimette il modo e il setpoint di adesso. Il ripristino riparte anche se il pannello si riavvia.</small>
-    ${S.boostErr ? `<div class="fe-err">${esc(S.boostErr)}</div>` : ''}
+    ${S.boostErr ? boxAvviso('Da controllare', esc(S.boostErr), 'errore') : ''}
     ${bottoniEditor('boost', 'Avvia il boost')}</div>`;
 }
 const inviaBoost = (corpo, okMsg) => inviaOp('boost', '/api/boost', corpo, okMsg, () => { S.boostApri = false; }, 'Comando non riuscito', 'il comando è partito, controlla più tardi');
@@ -2179,7 +2192,7 @@ function pluginRighe(p) {
   const rotte = p.rotte.map(r => `<span class="cv"><span class="val-c">${esc(base + r)}</span><button type="button" class="copia" data-copia="${esc(base + r)}" aria-label="Copia l'indirizzo">Copia</button></span>`).join('<br>');
   return [
     p.messaggio ? riga('Stato', esc(p.messaggio)) : '',
-    p.errore ? riga('Problema', `<small class="msg bad">${esc(p.errore)}</small>`) : '',
+    p.errore ? boxAvviso('Problema', esc(p.errore), 'errore') : '',
     riga('File', `<span>${esc(p.file)}${SEP}<small class="mut">${p.versione ? 'versione ' + esc(p.versione) + SEP : ''}${esc(p.sha)}</small></span>`),
     p.rotte.length ? riga('Indirizzi pubblici', rotte) : '',
     p.rotte.length ? riga('Richieste', `<span>${num(p.richieste, 0)}${SEP}<small class="mut">ultima ${fa(p.ultima)}</small></span>`) : '',
@@ -2272,7 +2285,7 @@ function segnaModifica(e) {
 }
 function toast(t, cattivo) {
   let el = $('#toast'); if (!el) { el = document.createElement('div'); el.id = 'toast'; document.body.appendChild(el); }
-  el.textContent = t; el.className = 'on' + (cattivo ? ' bad' : ''); clearTimeout(toast.t); toast.t = setTimeout(() => el.className = '', cattivo ? 12000 : 4200);
+  el.textContent = punto(t); el.className = 'on' + (cattivo ? ' bad' : ''); clearTimeout(toast.t); toast.t = setTimeout(() => el.className = '', cattivo ? 12000 : 4200);
 }
 function loginProxyScaduto(r) {   // login del reverse proxy scaduto: la richiesta finisce sulle sue pagine /auth -> ricarico
   if (!r.redirected || !new URL(r.url).pathname.startsWith('/auth')) return false;
@@ -2299,8 +2312,8 @@ async function aggCarica() {
     box.innerHTML = a.stato === 'applicabile'
       ? `<p class="agg-ok"><b>È pronta la versione ${esc(a.versione_disco)}</b> (cambiato: ${cosa}).<br>Si applica subito, <b>senza fermare la raccolta dei dati</b>.</p><div class="azioni"><button type="button" id="agg-applica">Applica aggiornamento</button></div>`
       : a.stato === 'riavvio'
-        ? `<p class="agg-riavvio"><b>Per la versione ${esc(a.versione_disco)} serve il riavvio completo</b>${cosa ? ' (cambiato: ' + cosa + ')' : ''}.<br>La raccolta dei dati continua finché non riavvii il pannello (da RunWisp: Stop, poi Start).${a.messaggio ? '<br>' + esc(a.messaggio) : ''}</p>`
-        : a.stato === 'errore' ? `<p class="agg-riavvio">${esc(a.messaggio || 'Non riesco a controllare.')}</p>`
+        ? boxAvviso(`Per la versione ${esc(a.versione_disco)} serve il riavvio completo`, `${cosa ? 'Cambiato: ' + cosa + '.<br>' : ''}La raccolta dei dati continua finché non riavvii il pannello (da RunWisp: Stop, poi Start).${a.messaggio ? '<br>' + esc(a.messaggio) : ''}`)
+        : a.stato === 'errore' ? boxAvviso('Controllo non riuscito', esc(a.messaggio || 'Non riesco a controllare.'))
         : `<p class="agg-ok">Il pannello è aggiornato (versione ${esc(a.versione)}). Quando sostituisci il file, qui compare cosa è cambiato e se si può applicare a caldo.</p>`;
   } catch { box.textContent = 'Non riesco a controllare gli aggiornamenti.'; }
 }
@@ -2341,7 +2354,7 @@ async function azioniImpostazioni(e) {
       document.querySelectorAll('.err').forEach(x => x.textContent = '');
       if (r.ok) { toast(r.riavvio ? 'Salvato. Gli intervalli nuovi valgono dal prossimo riavvio.' : 'Salvato!'); S.sporco = false; S.ricarica = true; await carica(); }
       else if (r.errori) {
-        Object.entries(r.errori).forEach(([k, m]) => { const el = document.querySelector(`[data-e="${k}"]`); if (el) { el.textContent = m; mostraCampo(el); } });
+        Object.entries(r.errori).forEach(([k, m]) => { const el = document.querySelector(`[data-e="${k}"]`); if (el) { el.textContent = punto(m); mostraCampo(el); } });
         toast('Controlla i campi in rosso', true);
       } else toast(r.errore || 'Non salvato', true);
     } catch { toast('Server non raggiungibile', true); }
@@ -2352,7 +2365,7 @@ async function azioniImpostazioni(e) {
     await conBottone(e.target, async () => { const r = await inviaPost('/api/plugin/ricarica', {}); toast(r.ok ? `Plugin riletti: ${r.plugin}` : 'Non riuscito', !r.ok); S.sporco = false; S.ricarica = true; await carica(); });
   } else if (id === 'b-pw') {
     const r = await inviaPost('/api/impostazioni/password', {utente: $('#p-ut').value, attuale: $('#p-at').value, nuova: $('#p-nu').value});
-    $('#pw-msg').textContent = r.messaggio || ''; $('#pw-msg').className = 'msg ' + (r.ok ? 'ok' : 'bad');
+    $('#pw-msg').textContent = r.messaggio ? punto(r.messaggio) : ''; $('#pw-msg').className = 'msg ' + (r.ok ? 'ok' : 'bad');
     if (r.ok) { $('#p-at').value = ''; $('#p-nu').value = ''; }
   }
 }
