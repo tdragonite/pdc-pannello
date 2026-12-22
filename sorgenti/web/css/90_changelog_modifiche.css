@@ -1,0 +1,26 @@
+/* Changelog: tab Pannello / Plugin e filtro per plugin */
+.cl-filtro{width:max-content;margin:0}
+.cl-filtro button{white-space:nowrap;flex:none}
+
+/* impostazioni installatore: matita, editor, cronologia */
+.ch-b{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dev .matita{flex:none;width:34px;height:34px;border:0;border-radius:10px;background:rgba(255,255,255,.08);color:var(--txt);font-size:16px;cursor:pointer}
+.dev .matita:disabled{opacity:.3;cursor:not-allowed}
+.dev .matita:not(:disabled):hover{background:var(--acs);color:var(--bg)}
+.dev .dato-v .in-attesa{color:var(--giallo);font-weight:650;text-align:right}
+.fsv-edit{margin:0 0 6px;padding:12px;border:1px solid var(--acs);border-radius:12px;background:rgba(255,255,255,.04);display:flex;flex-direction:column;gap:8px}
+.fsv-edit .fe-t{font-weight:700}
+.fsv-edit .fe-r{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;font-size:14px}
+.fsv-edit input,.fsv-edit select{font:inherit;color:var(--txt);background:rgba(255,255,255,.08);border:1px solid var(--linea);border-radius:8px;padding:6px 10px;max-width:100%}
+.fsv-edit input[type=number]{width:96px}
+.fsv-edit .fe-b{display:flex;justify-content:flex-end;gap:8px}
+.fsv-edit button.cambia{font-weight:650;border:0;border-radius:10px;background:var(--giallo);color:#1a1200;cursor:pointer}
+.fsv-edit button:disabled{opacity:.5;cursor:wait}
+#b-lock-fsv.sbloccato{border:1px solid var(--giallo);color:var(--giallo)}
+.fsv-edit .fe-r>span:last-child{flex:1 1 200px;min-width:0;display:flex;align-items:center;gap:6px;justify-content:flex-end}
+.fsv-edit select{width:100%;min-width:0}
+body.gesto #grafici .card,body.gesto #tlw{overflow:clip}   /* anteprima dello zoom: il grafico stirato non esce dalla scheda */
+.cv-lab{font-size:12.5px;font-weight:650}
+#fin-hint{flex-basis:100%;font-size:12.5px}
+.grw.tel{margin:0 -6px 0 -9px}
+.reg-fine{margin:8px 0 0}

@@ -1,0 +1,562 @@
+# ==========================================================================
+# COMANDI (accendi / spegni riscaldamento, acqua calda, Smarther)
+# ==========================================================================
+# Servono i permessi di SCRITTURA: quelli della fonte per la pompa, write_smarther di Netatmo per lo Smarther.
+# Senza, il comando viene rifiutato e il pannello lo dice in italiano; la lettura continua a funzionare.
+
+import json
+import math
+import threading
+import time
+
+from p1_nucleo import FUNZIONI, DATO, ErroreAPI, ErroreConfig, Rec, leggi_decimale, log, SQL_STATO
+from p2_web import api_post
+from p2_web_accesso import da_casa, ip_client
+from p7_dispositivi_fsv import (
+    REG_MODI,
+    REGOLAZIONI,
+    _fsv_numero,
+    _num_it,
+    _reg_uguali,
+    campi_registro,
+    fsv_valore_valido,
+    reg_attuale,
+    reg_limiti_acs,
+    reg_testo,
+)
+
+NOME_COMANDO = DATO("testi.nome_comando")
+_lock_comandi = threading.Lock()
+_ultime_azioni = {}
+
+
+TROPPO_PRESTO = "Un attimo: la modifica precedente e' appena partita."
+
+def _troppo_presto(chiave, secondi):
+    """Antirimbalzo: True se la stessa azione e' partita meno di `secondi` fa; altrimenti la segna come partita adesso."""
+    with _lock_comandi:
+        if time.time() - _ultime_azioni.get(chiave, 0) < secondi:
+            return True
+        _ultime_azioni[chiave] = time.time()
+        return False
+
+
+def _sveglia_tra(sv, *ritardi):
+    """Fa rileggere il servizio dopo ciascun ritardo (secondi): il servizio a volte e' lento ad aggiornare."""
+    for ritardo in ritardi:
+        t = threading.Timer(ritardo, sv.sveglia.set)
+        t.daemon = True
+        t.start()
+
+
+def _rileggi_dopo(app, sigla):
+    """Dopo un comando si rilegge lo stato dopo qualche secondo (e ancora un po' piu' tardi), cosi' la pagina si allinea."""
+    sv = app.servizio(sigla)
+    if not sv:
+        return
+    sv.ult_info = 0  # Netatmo: rilegge anche la modalita' della casa (homesdata)
+    _sveglia_tra(sv, 4, 20)
+
+
+def _nt_chiama(app, percorso, dati, come_json=False):
+    """Una chiamata di scrittura a Netatmo. Se non va, ErroreAPI con la risposta vera di Netatmo (non una mia ipotesi)."""
+    code, js = app.token_nt.chiama("POST", percorso, dati, come_json)
+    if code >= 400 or (isinstance(js, dict) and "error" in js):
+        testo = json.dumps(js, ensure_ascii=False)[:200] if js else ""
+        raise ErroreAPI("richiesta", code, f"{percorso} -> HTTP {code} {testo}")
+
+
+def _prova_in_ordine(tentativi, verifica=None):
+    """Esegue i tentativi finche' uno riesce DAVVERO: una risposta "ok" di Netatmo non basta, se dopo qualche
+    secondo lo stato non e' cambiato si passa al tentativo dopo. -> testo con il tentativo riuscito e gli scartati."""
+    risposte = []
+    for nome, f in tentativi:
+        try:
+            f()
+        except ErroreAPI as e:
+            risposte.append(f"{nome}: {e.messaggio}")
+            continue
+        if verifica:
+            time.sleep(3)
+            try:
+                ok = verifica()
+            except Exception:
+                ok = None  # non riesco a controllare: mi fido della risposta
+            if ok is False:
+                risposte.append(f"{nome}: accettato da Netatmo ma lo stato non e' cambiato")
+                continue
+        return nome + (" (scartati: " + " | ".join(risposte) + ")" if risposte else "")
+    raise ErroreAPI("richiesta", 0, "Netatmo non ha eseguito il comando. " + " | ".join(risposte)
+                    + " (se compaiono 403/permessi: rigenera i token con write_smarther, vedi docs/comandi-e-regolazioni.md)")
+
+
+def _nt_casa_stanza(app):
+    cfg = app.cfg.leggi()["netatmo"]
+    home, room = cfg.get("home_id"), cfg.get("room_id")
+    if not home or not room:  # li scrive la lettura quando trova la casa
+        ult = app.db.ultimi_dict()
+        home = home or (ult.get("info.nt.casa_id") or (0, 0, 0, ""))[3]
+        room = room or (ult.get("info.nt.stanza_id") or (0, 0, 0, ""))[3]
+    if not home or not room:
+        raise ErroreAPI("richiesta", 0, "Netatmo: non conosco ancora la casa e la stanza. Aspetta una lettura e riprova, "
+                                        "oppure scrivi home_id e room_id in config.json.")
+    return home, room
+
+
+def _nt_stato_reale(app, home, room):
+    """-> (modo della casa, modo del setpoint della stanza) letti adesso da Netatmo."""
+    sv = app.servizio("nt")
+    homes = (sv._get("/api/homesdata").get("body") or {}).get("homes") or []
+    casa = next((h.get("therm_mode") for h in homes if h.get("id") == home), None)
+    stanze = ((sv._get("/api/homestatus", {"home_id": home}).get("body") or {}).get("home") or {}).get("rooms") or []
+    st = next((r.get("therm_setpoint_mode") for r in stanze if r.get("id") == room), None)
+    return casa, st
+
+
+def _nt_tentativi(app, home, room, acceso):
+    """I modi di accendere o spegnere, in ordine di preferenza."""
+    def stanza_home():
+        _nt_chiama(app, "/api/setstate", {"home": {"id": home, "rooms": [
+            {"id": room, "therm_setpoint_mode": "home"}]}}, come_json=True)
+
+    def accendi():
+        _nt_chiama(app, "/api/setthermmode", {"home_id": home, "mode": "schedule"})
+        try:
+            stanza_home()
+        except ErroreAPI:
+            pass  # se la stanza e' gia' in programma non serve; la verifica dira' se e' rimasta in antigelo
+
+    if acceso:
+        tentativi = [
+            ("casa+stanza", accendi),
+            ("setroomthermpoint", lambda: _nt_chiama(app, "/api/setroomthermpoint",
+                                                      {"home_id": home, "room_id": room, "mode": "home"})),
+            ("setstate-stanza", stanza_home),
+        ]
+    else:
+        tentativi = [
+            ("setthermmode", lambda: _nt_chiama(app, "/api/setthermmode", {"home_id": home, "mode": "hg"})),
+            ("setroomthermpoint", lambda: _nt_chiama(app, "/api/setroomthermpoint",
+                                                      {"home_id": home, "room_id": room, "mode": "off"})),
+            ("setstate-stanza", lambda: _nt_chiama(app, "/api/setstate", {"home": {"id": home, "rooms": [
+                {"id": room, "therm_setpoint_mode": "hg"}]}}, come_json=True)),
+        ]
+    return tentativi
+
+
+def _comando_nt(app, acceso):
+    home, room = _nt_casa_stanza(app)
+    # Lo Smarther puo' risultare spento in due modi: dal pannello la CASA va in antigelo (hg) e la stanza resta in
+    # "home"; dalla sua app invece e' la STANZA ad andare in hg con la casa in "schedule". Per accendere vanno
+    # quindi sistemate tutte e due: casa in programma E stanza in "home".
+    def verifica():
+        casa, st = _nt_stato_reale(app, home, room)
+        if casa is None and st is None:
+            return None
+        if acceso:
+            return casa == "schedule" and st not in ("hg", "off")
+        return casa == "hg" or st in ("hg", "off")
+
+    metodo = _prova_in_ordine(_nt_tentativi(app, home, room, acceso), verifica)
+    _rileggi_dopo(app, "nt")
+    return metodo
+
+
+def _scrivi_stato(app, serie, valore):
+    """Una riga nel registro dei cambi (tabella stati): e' li' che stanno comandi, modifiche FSV e regolazioni."""
+    with app.db.scrivi() as c:
+        c.execute(SQL_STATO, (serie, int(time.time()), valore))
+
+
+def _esito_txt(x, n=600):
+    return str(x).replace("|", "/")[:n]      # il separatore del registro e' «|»
+
+
+def _registra_comando(app, cosa, acceso, ip, esito):
+    _scrivi_stato(app, f"cmd.{cosa}", f"{'acceso' if acceso else 'spento'}|{ip}|{_esito_txt(esito, 900)}")
+    log.info("comando dal pannello: %s -> %s da %s (%s)", NOME_COMANDO.get(cosa, cosa),
+             "acceso" if acceso else "spento", ip, esito)
+
+
+def _pompa(app):
+    """La scrittura sulla pompa della fonte in uso (None in demo). ErroreAPI se la fonte non sa comandare."""
+    if app.demo:
+        return None
+    apri = FUNZIONI[app.fonte_id].get("comandi")
+    if not apri:
+        raise ErroreAPI("richiesta", 0, "Con la fonte dei dati attuale la pompa non si può comandare.")
+    return apri(app)
+
+
+def esegui_comando(app, cosa, acceso, ip):
+    """Un comando alla pompa o allo Smarther, con le stesse regole per tutti (pagina, plugin): -> {'ok': bool, 'errore'?}.
+    'ip' dice da dove e' partito e finisce nel registro dei comandi."""
+    if cosa not in NOME_COMANDO or not isinstance(acceso, bool):
+        return {"ok": False, "errore": "Comando non valido."}
+    if app.demo:
+        return {"ok": True, "demo": True}
+    if _troppo_presto("cmd." + cosa, 2):
+        return {"ok": False, "errore": "Un attimo: il comando precedente e' appena partito."}
+    metodo = ""
+    try:
+        if cosa == "smarther":
+            metodo = _comando_nt(app, acceso)
+        else:
+            _pompa(app).accendi(cosa, acceso)
+    except (ErroreAPI, ErroreConfig) as e:
+        _registra_comando(app, cosa, acceso, ip, "non riuscito: " + str(e))
+        return {"ok": False, "errore": str(e)}
+    _registra_comando(app, cosa, acceso, ip, "inviato" + (f" ({metodo})" if metodo else ""))
+    return {"ok": True}
+
+
+@api_post("/api/controlli")
+def api_controlli(app, corpo, gestore):
+    return esegui_comando(app, corpo.get("cosa"), corpo.get("acceso"), ip_client(gestore))
+
+
+def elenco_comandi(app, massimo=100):
+    """Gli ultimi comandi dati dal pannello: [{ts, cosa, acceso, ip, esito}], dal piu' recente."""
+    righe = app.db.tutti("SELECT serie, ts, valore FROM stati WHERE serie LIKE 'cmd.%' ORDER BY ts DESC LIMIT ?", massimo)
+    out = []
+    for serie, ts, v in righe:
+        parti = campi_registro(v, 3)
+        if serie.startswith(("cmd.fsv", "cmd.reg")):   # modifica non riuscita: il testo dice cosa e valori
+            out.append({"ts": ts, "cosa": "Impostazione installatore" if serie.startswith("cmd.fsv") else "Regolazione",
+                        "acceso": False, "testo": parti[0],
+                        "ip": parti[1], "esito": parti[2]})
+            continue
+        out.append({"ts": ts, "cosa": NOME_COMANDO.get(serie[4:], serie[4:]), "acceso": parti[0] == "acceso",
+                    "ip": parti[1], "esito": parti[2]})
+    return out
+
+
+# --------------------------------------------------------------------------
+# Modifica delle impostazioni installatore (FSV) dalla scheda Installatore
+# --------------------------------------------------------------------------
+def _registra_fsv(app, codice, prima, dopo, ip, esito):
+    _scrivi_stato(app, f"fsvmod.{codice}", f"{prima}|{dopo}|{ip}|{_esito_txt(esito)}")
+    log.info("FSV dal pannello: %s %s -> %s da %s (%s)", codice, prima, dopo, ip, esito)
+
+
+def _manda_modifica(app, chiave, pausa_s, manda, rifiutata, inviata, riletture):   # noqa: PLR0913 - i passi che cambiano
+    """La parte comune di una modifica sulla pompa: non troppo spesso, manda, registra com'e' andata, rilegge."""
+    if _troppo_presto(chiave, pausa_s):
+        return {"ok": False, "errore": TROPPO_PRESTO}
+    try:
+        pompa = _pompa(app)
+        comando = manda(pompa)
+    except (ErroreAPI, ErroreConfig) as e:
+        rifiutata(str(e))
+        return {"ok": False, "errore": str(e)}
+    inviata(comando)
+    pompa.rileggi(*riletture)
+    return {"ok": True}
+
+
+def modifica_fsv(app, codice, valore, ip):
+    """Cambia UNA impostazione installatore: -> {'ok': bool, 'errore'?, 'prima'?, 'dopo'?}. Il valore va letto di nuovo
+    dalla pompa: puo' volerci un po' prima di vederlo, e finche' non lo fa la scheda dice 'in attesa'."""
+    codice = str(codice or "").strip()
+    n, err = fsv_valore_valido(codice, valore)
+    if err:
+        return {"ok": False, "errore": err}
+    ult = app.db.ultimi_dict()
+    r = ult.get("fsv." + codice)
+    if not r:
+        return {"ok": False, "errore": "La pompa non ha comunicato questo codice: non lo modifico."}
+    prima = r.testo if r.testo not in (None, "") else (_num_it(r.num) if r.num is not None else "")
+    if _fsv_numero(prima) == n:
+        return {"ok": False, "errore": "E' gia' a questo valore."}
+    if app.demo:   # nella demo il valore cambia davvero nel database finto, cosi' si vede tutto il giro
+        t = int(time.time())
+        with app.db.scrivi() as c:
+            c.execute(SQL_STATO, (f"fsv.{codice}", t, str(n)))
+            app.db._upsert_ultimo(c, f"fsv.{codice}", t, None, str(n))
+        _registra_fsv(app, codice, prima, str(n), ip, "inviato (demo)")
+        return {"ok": True, "demo": True, "prima": prima, "dopo": str(n)}
+    r = _manda_modifica(app, "fsv", 5, lambda pompa: pompa.fsv(codice, n),
+                        lambda motivo: _registra_fsv_rifiutata(app, codice, prima, n, ip, motivo),
+                        lambda comando: _registra_fsv(app, codice, prima, str(n), ip, f"inviato ({comando})"), (4, 20, 60, 180, 600))
+    return {**r, "prima": prima, "dopo": str(n)} if r["ok"] else r
+
+
+def _registra_fsv_rifiutata(app, codice, prima, n, ip, motivo):
+    """Una modifica non riuscita non e' una modifica: va solo nel registro dei comandi, come gli altri tentativi."""
+    _scrivi_stato(app, f"cmd.fsv{codice}", f"{codice}: {prima} -> {n}|{ip}|non riuscito: {_esito_txt(motivo)}")
+    log.info("FSV dal pannello non riuscito: %s %s -> %s (%s)", codice, prima, n, motivo)
+
+
+SOLO_CASA = "Questa modifica non si fa da internet: apri il pannello dal tunnel SSH."
+
+
+def _fuori_casa(gestore, cosa):
+    """True (e lo scrive nel log) se la richiesta non viene dalla rete di casa."""
+    if gestore is not None and not da_casa(gestore):
+        log.warning("modifica '%s' rifiutata: richiesta da fuori casa (%s)", cosa, ip_client(gestore))
+        return True
+    return False
+
+
+@api_post("/api/fsv")
+def api_fsv(app, corpo, gestore):
+    if _fuori_casa(gestore, "fsv"):
+        return {"ok": False, "errore": SOLO_CASA}
+    return modifica_fsv(app, corpo.get("codice"), corpo.get("valore"), ip_client(gestore))
+
+
+# --------------------------------------------------------------------------
+# Modifica di temperatura/modo dell'acqua calda e del modo della pompa
+# --------------------------------------------------------------------------
+
+
+def valida_regolazione(cosa, valore, ult):
+    """-> (valore pulito, errore)"""
+    d = REGOLAZIONI.get(cosa)
+    if not d:
+        return None, "Regolazione sconosciuta."
+    if cosa in REG_MODI:
+        v = str(valore or "").strip()
+        if v not in [k for k, _, _ in REG_MODI[cosa]]:
+            return None, "Modo non previsto per questa pompa."
+        return v, None
+    try:
+        n = leggi_decimale(valore)
+    except (TypeError, ValueError):
+        return None, "Il valore non e' un numero."
+    lo, hi = reg_limiti_acs(ult)
+    if not math.isfinite(n) or n != int(n):
+        return None, "La temperatura va a gradi interi."
+    n = int(n)
+    if not (lo <= n <= hi):
+        return None, f"Fuori dai limiti della pompa (da {lo} a {hi} °C)."
+    return n, None
+
+
+def _registra_reg(app, cosa, prima, dopo, ip, esito):
+    _scrivi_stato(app, f"regmod.{cosa}", f"{prima}|{dopo}|{ip}|{_esito_txt(esito)}")
+    log.info("regolazione dal pannello: %s %s -> %s da %s (%s)", cosa, prima, dopo, ip, esito)
+
+
+def _registra_reg_rifiutata(app, cosa, prima, dopo, ip, motivo):
+    nome = REGOLAZIONI[cosa]["nome"]
+    _scrivi_stato(app, f"cmd.reg{cosa}", f"{nome}: {reg_testo(cosa, prima)} -> {reg_testo(cosa, dopo)}|{ip}|non riuscito: {_esito_txt(motivo)}")
+    log.info("regolazione dal pannello non riuscita: %s %s -> %s (%s)", cosa, prima, dopo, motivo)
+
+
+def modifica_regolazione(app, cosa, valore, ip):
+    """Cambia UNA regolazione: -> {'ok': bool, 'errore'?}. Come per gli FSV, il valore va riletto dalla pompa."""
+    ult = app.db.ultimi_dict()
+    v, err = valida_regolazione(cosa, valore, ult)
+    if err:
+        return {"ok": False, "errore": err}
+    prima = reg_attuale(ult, cosa)
+    if prima is None:
+        return {"ok": False, "errore": "La pompa non ha ancora comunicato il valore di adesso: non modifico."}
+    if _reg_uguali(cosa, prima, v):
+        return {"ok": False, "errore": "E' gia' a questo valore."}
+    if app.demo:
+        _reg_manda(app, None, cosa, v)
+        _registra_reg(app, cosa, prima, v, ip, "inviato (demo)")
+        return {"ok": True, "demo": True}
+    return _manda_modifica(app, "reg", 3, lambda pompa: _reg_manda(app, pompa, cosa, v),
+                           lambda motivo: _registra_reg_rifiutata(app, cosa, prima, v, ip, motivo),
+                           lambda comando: _registra_reg(app, cosa, prima, v, ip, f"inviato ({comando})"), (4, 20, 60, 180))
+
+
+@api_post("/api/regolazioni")
+def api_regolazioni(app, corpo, gestore):
+    if _fuori_casa(gestore, str(corpo.get("cosa"))):
+        return {"ok": False, "errore": SOLO_CASA}
+    return modifica_regolazione(app, corpo.get("cosa"), corpo.get("valore"), ip_client(gestore))
+
+
+# --------------------------------------------------------------------------
+# Boost acqua calda: come Dwellsee. Setpoint piu' alto, POI modo "force"; alla fine modo e setpoint di prima.
+# Lo stato sta nel database (meta 'boost'), cosi' il ripristino riparte anche dopo un riavvio.
+# --------------------------------------------------------------------------
+BOOST_MAX_S = 7200          # dopo 2 ore si ripristina comunque
+BOOST_PREDEFINITO = 50
+BOOST_PAUSA_S = 20          # ogni quanto il pannello controlla se il boost e' finito
+_boost_thread = [None]
+_boost_lock = threading.Lock()
+
+
+def _boost_leggi(app):
+    return app.db.meta_json("boost", None)
+
+
+def _boost_scrivi(app, d):
+    app.db.meta_set("boost", json.dumps(d))
+
+
+def _reg_manda(app, pompa, cosa, v):
+    """Manda una regolazione (setpoint o modo): la usano la pagina e il boost. In demo scrive il valore nel database finto."""
+    d = REGOLAZIONI[cosa]
+    if app.demo:
+        t = int(time.time())
+        rec = Rec()
+        if d["tipo"] == "num":
+            rec.num.append((d["serie"], t, float(v), True))
+        else:
+            rec.stati[d["serie"]] = str(v)
+        app.db.salva(rec, t)
+        return
+    return pompa.regola(cosa, v)
+
+
+def _boost_rileggi(pompa):
+    if pompa:
+        pompa.rileggi(4, 20, 60)
+
+
+def _boost_ripristina(app, motivo, ip="pannello"):
+    """Rimette modo e setpoint di prima (nell'ordine di Dwellsee: modo, poi setpoint), tranne ciò che nel frattempo
+    è stato cambiato a mano. -> (ok, errore)"""
+    with _boost_lock:
+        b = _boost_leggi(app)
+        if not b:
+            return True, None
+        try:
+            pompa = _pompa(app)
+            ult = app.db.ultimi_dict()
+            ora_sp = ult.get("acs.setpoint")
+
+            def a_mano(cosa, *attesi):      # un valore che non è né quello di prima né quello del boost
+                v = reg_attuale(ult, cosa)
+                return v is not None and not any(_reg_uguali(cosa, v, x) for x in attesi)
+            if b.get("modo_prima") and not a_mano("acs_modo", b["modo_prima"], "force"):
+                _reg_manda(app, pompa, "acs_modo", b["modo_prima"])
+                _registra_reg(app, "acs_modo", "force", b["modo_prima"], ip, f"inviato (fine boost: {motivo})")
+            if b.get("sp_prima") is not None and not a_mano("acs_setpoint", b["sp_prima"], b["obiettivo"]):
+                _reg_manda(app, pompa, "acs_setpoint", int(b["sp_prima"]))
+                _registra_reg(app, "acs_setpoint", ora_sp.num if ora_sp else "", int(b["sp_prima"]), ip,
+                              f"inviato (fine boost: {motivo})")
+        except (ErroreAPI, ErroreConfig) as e:
+            msg = str(e)
+            b["errore"] = f"Ripristino non riuscito ({msg}). Riprovo da solo."
+            b["da_rimettere"] = motivo      # il controllore riprova a ogni giro, anche se non è scaduto
+            b["tentativi"] = int(b.get("tentativi", 0)) + 1
+            _boost_scrivi(app, b)
+            log.warning("boost: ripristino fallito: %s", msg)
+            return False, msg
+        _boost_scrivi(app, None)
+        app.eventi.chiudi("boost_ripristino")
+        log.info("boost finito (%s): modo %s, setpoint %s", motivo, b.get("modo_prima"), b.get("sp_prima"))
+        _boost_rileggi(pompa)
+        return True, None
+
+
+def _boost_thread_finito(app):
+    """True (e libera il posto) solo se non c'e' piu' nessun boost: cosi' un boost nuovo non resta senza controllo."""
+    with _boost_lock:
+        if _boost_leggi(app) is None:
+            _boost_thread[0] = None
+            return True
+    return False
+
+
+def _boost_vigila(app):
+    while True:
+        time.sleep(BOOST_PAUSA_S)
+        b = _boost_leggi(app)
+        if not b:
+            if _boost_thread_finito(app):
+                return
+            continue
+        ora = time.time()
+        t = app.db.ultimi_dict().get("acs.temperatura")
+        motivo = b.get("da_rimettere")
+        if motivo:
+            pass
+        elif ora >= b["scade"]:
+            motivo = "tempo massimo"
+        elif t and t.num is not None and ora - b["inizio"] > 120 and ora - t.ts < 900 and t.num >= b["obiettivo"]:
+            motivo = f"acqua a {t.num:g} °C"
+        if motivo:
+            ok, _ = _boost_ripristina(app, motivo)
+            if not ok and (_boost_leggi(app) or {}).get("tentativi", 0) >= 30:
+                _boost_scrivi(app, None)          # dopo troppi tentativi si rinuncia (resta il registro dei comandi)
+                log.error("boost: ripristino abbandonato dopo 30 tentativi: modo e setpoint di prima NON rimessi")
+                app.eventi.apri("boost_ripristino", f"Il boost è finito ma non sono riuscito a rimettere i valori di prima (modo «{b.get('modo_prima')}», "
+                                f"setpoint {b.get('sp_prima')} °C) dopo 30 tentativi: la pompa potrebbe essere rimasta in «Forzato». "
+                                "Controlla e rimettili da Dispositivi.", "errore")
+            if _boost_thread_finito(app):
+                return
+
+
+def boost_riprendi(app):
+    """Se c'e' un boost in corso e nessuno lo controlla (dopo un riavvio), riprende a controllarlo."""
+    if not _boost_leggi(app):
+        return
+    with _boost_lock:
+        if _boost_thread[0] and _boost_thread[0].is_alive():
+            return
+        th = threading.Thread(target=_boost_vigila, args=(app,), daemon=True, name="boost")
+        _boost_thread[0] = th
+        th.start()
+
+
+def boost_dati(app, ult):
+    b = _boost_leggi(app)
+    if not b:
+        return {"attivo": False, "massimo_min": BOOST_MAX_S // 60, "predefinito": BOOST_PREDEFINITO}
+    t = ult.get("acs.temperatura")
+    return {"attivo": True, "inizio": b["inizio"], "scade": b["scade"], "obiettivo": b["obiettivo"],
+            "sp_prima": b.get("sp_prima"), "modo_prima": b.get("modo_prima"), "errore": b.get("errore"),
+            "temperatura": t.num if t else None, "massimo_min": BOOST_MAX_S // 60, "predefinito": BOOST_PREDEFINITO}
+
+
+def boost_avvia(app, obiettivo, ip):
+    ult = app.db.ultimi_dict()
+    if _boost_leggi(app):
+        return {"ok": False, "errore": "C'e' gia' un boost in corso."}
+    n, err = valida_regolazione("acs_setpoint", obiettivo, ult)
+    if err:
+        return {"ok": False, "errore": err}
+    sp, modo, temp = ult.get("acs.setpoint"), ult.get("pdc.modo"), ult.get("acs.temperatura")
+    if not sp or sp.num is None or not modo or not modo.testo:
+        return {"ok": False, "errore": "La pompa non ha ancora comunicato setpoint e modo di adesso: non parto."}
+    if temp and temp.num is not None and temp.num >= n:
+        return {"ok": False, "errore": f"L'acqua e' gia' a {temp.num:g} °C: il boost non serve."}
+    if _troppo_presto("reg", 3):
+        return {"ok": False, "errore": TROPPO_PRESTO}
+    prima_sp, prima_modo = int(sp.num), str(modo.testo)
+    try:
+        pompa = _pompa(app)
+        if n != prima_sp:
+            _reg_manda(app, pompa, "acs_setpoint", n)       # prima il setpoint...
+            _registra_reg(app, "acs_setpoint", prima_sp, n, ip, "inviato (boost)")
+        try:
+            _reg_manda(app, pompa, "acs_modo", "force")     # ...poi il modo, come Dwellsee
+        except (ErroreAPI, ErroreConfig):
+            if n != prima_sp:                                    # il boost non e' partito: rimette il setpoint
+                try:
+                    _reg_manda(app, pompa, "acs_setpoint", prima_sp)
+                except (ErroreAPI, ErroreConfig):
+                    log.warning("boost: setpoint non rimesso dopo il rifiuto del modo")
+            raise
+    except (ErroreAPI, ErroreConfig) as e:
+        _registra_reg_rifiutata(app, "acs_modo", prima_modo, "force", ip, str(e))
+        return {"ok": False, "errore": str(e)}
+    _registra_reg(app, "acs_modo", prima_modo, "force", ip, "inviato (boost)")
+    t = int(time.time())
+    _boost_scrivi(app, {"inizio": t, "scade": t + BOOST_MAX_S, "obiettivo": n, "sp_prima": prima_sp,
+                        "modo_prima": prima_modo, "ip": ip})
+    log.info("boost avviato da %s: obiettivo %s, prima modo %s setpoint %s", ip, n, prima_modo, prima_sp)
+    _boost_rileggi(pompa)
+    boost_riprendi(app)
+    return {"ok": True}
+
+
+@api_post("/api/boost")
+def api_boost(app, corpo, gestore):
+    if _fuori_casa(gestore, "boost"):
+        return {"ok": False, "errore": SOLO_CASA}
+    ip = ip_client(gestore)
+    if corpo.get("azione") == "ferma":
+        if not _boost_leggi(app):
+            return {"ok": False, "errore": "Non c'e' nessun boost in corso."}
+        ok, err = _boost_ripristina(app, "fermato a mano", ip)
+        return {"ok": ok, "errore": None if ok else f"Ripristino non riuscito: {err}. Il pannello riprova da solo."}
+    return boost_avvia(app, corpo.get("obiettivo"), ip)

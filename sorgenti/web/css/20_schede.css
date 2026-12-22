@@ -1,0 +1,133 @@
+/* ---------- schede ---------- */
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:var(--stacco);margin-bottom:var(--stacco)}
+.cards.c5{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+.card{background:linear-gradient(180deg,var(--card2),var(--card) 55%);border:1px solid var(--linea);border-radius:var(--r);
+  position:relative;overflow:hidden;min-width:0}
+.card.acc::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--acc)}
+.ch{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+/* l'etichetta di stato va a capo sotto il titolo se non c'e' spazio (vale a ogni larghezza, Safari compreso) */
+.card .ch{flex-wrap:wrap;gap:6px 8px}
+.card .ch>.et,.card .ch>h2{min-width:0}
+.card .ch .badge{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+
+/* schede della dashboard: l'etichetta di stato sta sempre sotto il titolo; senza etichetta si tiene lo spazio per allineare i numeri */
+.ch-st{flex-direction:column;align-items:flex-start;gap:6px}
+.ch-st .badge{min-height:24px;line-height:16px}
+.ch-st .badge:empty{visibility:hidden;padding:0;width:1px}
+.et{font-size:11.5px;letter-spacing:.9px;text-transform:uppercase;color:var(--mut);font-weight:650}
+.badge{font-size:11.5px;flex:none;padding:3px 9px;border-radius:99px;background:rgba(255,255,255,.06);color:var(--mut);white-space:nowrap}
+/* stato: fondo, bordo sottile e scritta dello stesso colore; ogni variante dà solo --b */
+.badge:is(.acceso,.riposo,.spento,.caldo,.warn,.tema){font-weight:700;font-size:12.5px;padding:4px 11px}
+:is(.badge,.pill):is(.acceso,.riposo,.spento,.caldo,.warn,.tema,.on,.si,.bad,.off,.en){
+  background:color-mix(in srgb,var(--b) 26%,var(--card));color:color-mix(in srgb,var(--b) 55%,#fff);
+  box-shadow:0 0 0 1px color-mix(in srgb,var(--b) 45%,transparent) inset}
+/* sta succedendo qualcosa: più intenso e col bordo, per staccarsi da ciò che è solo informazione */
+:is(.badge,.pill):is(.acceso,.caldo,.warn,.spento,.bad,.off){
+  background:color-mix(in srgb,var(--b) 34%,var(--card));color:color-mix(in srgb,var(--b) 45%,#fff);box-shadow:0 0 0 1.5px var(--b) inset}
+.pill:is(.si,.bad,.off,.warn,.en){font-weight:700}
+.badge.acceso,.pill.si{--b:var(--ok)}            /* verde: sta lavorando */
+.badge.caldo{--b:#ff7a45}                       /* arancio: richiesta di calore */
+.badge.warn,.pill.warn{--b:var(--giallo)}        /* giallo: sbrinamento / attenzione */
+.badge.riposo{--b:var(--acs)}                   /* blu: acceso ma fermo / in attesa */
+.badge.spento,.pill.bad,.pill.off{--b:var(--bad)} /* rosso: spento */
+.badge.tema,.badge.on{--b:var(--acc)}            /* etichetta di categoria, nel colore della scheda */
+.pill.en{--b:var(--en)}
+/* pallino che batte: sta succedendo qualcosa (vale anche per quello di «Aggiornato») */
+.badge:is(.acceso,.caldo,.warn)::before{
+  content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;vertical-align:1px}
+.badge:is(.acceso,.caldo,.warn)::before,.dot.ok{animation:batte 1.4s ease-in-out infinite}
+.val{display:flex;align-items:flex-end;justify-content:space-between;gap:10px;min-height:48px}
+.val .n{font-size:34px;font-weight:700;letter-spacing:-1px;line-height:1;font-variant-numeric:tabular-nums;white-space:nowrap}
+.val .n i{font-style:normal;font-size:16px;font-weight:500;color:var(--mut);margin-left:3px;letter-spacing:0}
+.spark{flex:1;min-width:50px;height:40px;color:var(--acc)}
+.spark svg{width:100%;height:100%;display:block;overflow:visible}
+.sub{display:flex;flex-wrap:wrap;gap:3px 14px;margin-top:10px;color:var(--mut);font-size:12.5px}
+.sub b,.card .nota .um-n b,.legg b,.riep b,.fermo-q b{color:var(--txt);font-variant-numeric:tabular-nums}
+.flash{animation:flash .9s ease-out}
+.card .nota{margin-top:8px;color:var(--mut2);font-size:12.5px}
+.card .nota .um-n{display:block;color:var(--mut);font-size:12.5px;line-height:15px}
+.card .nota:empty{display:none}
+.card .nota:has(.ora-n,.um-n){margin-top:6px}
+/* riquadri in cima a Efficienza: bassi, una voce per riga (due colonne per l'energia) */
+#eff .cards .ch{margin-bottom:4px;container-type:inline-size}
+@container (max-width:180px){#eff .cards .lungo{display:none}}
+#eff .cards .val{min-height:0;gap:0}
+#eff .cards .sub{display:grid;justify-content:start;gap:1px 12px;margin-top:6px}
+#eff .cards .sub.due{grid-template-columns:auto auto}
+#eff .cards .sub.due>span:has(.come-b){grid-column:1/-1}
+#eff .cards .nota{margin-top:1px}
+@media (min-width:761px){#c-n,#e-n{display:block;min-height:15px;margin-top:6px}} /* PC: riga sempre riservata, la card non cambia altezza */
+.ora-n{display:flex;align-items:center;gap:7px;line-height:1.3}
+.ora-n .ck{flex:none;width:11px;height:11px;border-radius:50%;border:1.5px solid #fff;position:relative}
+.ora-n .ck:before,.ora-n .ck:after{content:"";position:absolute;background:#fff}
+.ora-n .badge{margin:-3px 0;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.ora-n .badge.acceso{padding:3px 9px;font-size:11.5px}.ora-n .badge.acceso::before{display:none}   /* il verde «puoi chiudere» ha le misure della ripartenza e niente pallino */
+.ora-n .ck:before{left:50%;top:1.5px;width:1.5px;height:3.5px;margin-left:-.75px}
+.ora-n .ck:after{left:50%;top:50%;width:3px;height:1.5px;margin-top:-.75px}
+
+/* meteo nella scheda Esterna; il dettaglio e' un pannello sospeso */
+/* nell'angolo in alto a destra della scheda (spazio vuoto): non allunga mai la scheda; si adatta alla larghezza */
+.card:has(> .mt-bl){container-type:inline-size}
+.mt-bl{
+  position:absolute;right:6px;top:9px;display:flex;flex-direction:column;align-items:flex-end;gap:1px;padding:2px 5px;background:none;border:0;
+  border-radius:10px;color:inherit;cursor:pointer;text-align:right;line-height:1.2;white-space:nowrap}
+.mt-bl:hover{background:rgba(255,255,255,.05)}
+.mt-g{font-size:12.5px;color:var(--txt);font-variant-numeric:tabular-nums}
+/* il blocco e' alto e stretto; sotto certe larghezze lascia cadere prima la frase di pioggia, poi la forchetta, per non toccare il badge */
+@container (max-width:178px){ .mt-pi{display:none} }
+@container (max-width:146px){ .mt-g{display:none} }
+.mt-i{flex:none;display:block}
+.mt-n{stroke:#b3bfd6;fill:var(--card)}.mt-s{stroke:var(--en)}.mt-l{stroke:#d6dcff}.mt-p{stroke:var(--acs)}.mt-f{stroke:var(--en)}.mt-v{stroke:#dff0ff;stroke-width:3.2}
+.mt-pi{font-size:11.5px;font-weight:650}
+.mt-pi.certa{color:var(--pioggia)}.mt-pi.possibile{color:var(--warn)}.mt-pi.nessuna{color:var(--mut2);font-weight:500}
+.mt-pan{
+  position:fixed;z-index:60;padding:12px 14px;border-radius:14px;background:var(--bg);border:1px solid rgba(255,255,255,.12);
+  box-shadow:0 14px 40px rgba(0,0,0,.6);font-size:12.5px;font-variant-numeric:tabular-nums}
+.mt-pan .eti{margin-bottom:4px}
+.mt-pan .riga{padding:3px 0;border:0;font-size:inherit}
+.mt-r{display:grid;grid-template-columns:20px 46px 34px 1fr;gap:10px;align-items:center;padding:3px 0;color:var(--mut)}
+.mt-r b{color:var(--txt);text-align:right}
+.mt-mm{white-space:nowrap;text-align:right}
+.mt-r.certa .mt-mm{color:var(--pioggia)}.mt-r.possibile .mt-mm{color:var(--warn)}.mt-r.nessuna .mt-mm{color:var(--mut2)}
+.mt-fo{margin-top:8px;padding-top:8px;border-top:1px solid var(--linea);color:var(--mut2);font-size:11.5px;line-height:1.55;display:flex;flex-direction:column}
+.mt-fo span{white-space:nowrap}
+.mt-fo a{color:var(--mut);text-decoration:underline}
+
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:var(--stacco);margin-top:var(--stacco)}
+.colonna{display:grid;gap:var(--stacco);min-width:0}
+.card h2{margin:0;font-size:15px;font-weight:650}
+.righe{display:grid;margin-top:6px}
+.riga{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-top:1px solid var(--linea);font-size:14px}
+.riga:first-child{border-top:0}
+/* stato del sistema: righe tutte alte uguali, con o senza interruttore */
+#sistema .riga{align-items:center;min-height:42px;padding-block:6px}.riga small{font-size:12.5px}
+.riga>span:first-child{color:var(--mut)}
+.riga b{font-variant-numeric:tabular-nums;text-align:right}
+.pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12.5px;font-weight:650;background:rgba(255,255,255,.07)}
+.pill.no{font-weight:700;background:rgba(255,255,255,.06);color:var(--mut)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:10px;margin-top:10px}
+.tile{background:var(--bg2);border:1px solid var(--linea);border-radius:12px;padding:10px 12px}
+.tile small{display:block;color:var(--mut);font-size:11.5px}
+.tile b{font-size:19px;font-weight:700;font-variant-numeric:tabular-nums}.tile i{font-style:normal;font-weight:500;color:var(--mut);font-size:12.5px;margin-left:2px}.tile b i{margin-left:0}   /* dentro il valore c'è già lo spazio */
+.tile.vecchio b{color:var(--mut)}
+.card:has(#cicli),.card:has(>#boll),.card:has(>#prest){container-type:inline-size}
+.cg{margin-top:10px;display:grid;grid-template-columns:122px 1fr;align-items:center;gap:0 10px}
+@container (max-width:400px){.cg{display:block}}
+.cg h3{margin:0;line-height:1.3;display:flex;align-items:center;gap:7px}
+.cg h3 i{width:8px;height:8px;border-radius:50%;background:var(--c)}
+.cg .tiles{margin-top:0}@container (max-width:400px){.cg .tiles{margin-top:6px}}
+
+/* ---------- timeline ---------- */
+.tlw{position:relative;margin-top:6px;touch-action:pan-y}
+.tlw svg{width:100%;height:46px;display:block;border-radius:10px;background:var(--bg2)}
+.assi{display:flex;justify-content:space-between;color:var(--mut2);font-size:11.5px;margin-top:5px;font-variant-numeric:tabular-nums}
+@media (max-width:513px){.tlw,.assi{margin-left:-6px;margin-right:-6px}}   /* telefono: barra e orari a 8 px dal bordo, uguali a destra e a sinistra */
+/* tutte le legende: stesso testo, stesse distanze, stesso quadratino */
+.riep,.legg,.nota-cv.zone{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:12.5px;line-height:1.45;color:var(--mut)}
+.riep i,.legg i,.nota-cv.zone i{display:inline-block;width:10px;height:10px;border-radius:3px;margin:0 6px 0 0;vertical-align:-1px}
+/* telefono: valore sotto il nome, così anche con quattro voci restano su una fila */
+@media (max-width:513px){.riep{width:100%;flex-wrap:nowrap;justify-content:space-between;column-gap:8px}
+.riep span{display:grid;grid-template-columns:auto auto;justify-content:start;align-items:center}.riep b{grid-column:2}}
+.tip{position:absolute;top:-4px;transform:translate(-50%,-100%);background:#0a0807;border:1px solid var(--linea);border-radius:9px;
+  padding:6px 10px;font-size:12.5px;white-space:nowrap;pointer-events:none;z-index:4;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+

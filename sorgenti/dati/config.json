@@ -1,0 +1,113 @@
+{
+  "predefinito": {
+    "_nota": "File di configurazione: modificalo con un editor di testo e salva; la maggior parte delle modifiche vale subito, senza riavviare. Non condividerlo mai (contiene password e token).",
+    "generale": {
+      "porta": 7000,
+      "indirizzo_pubblico": "",
+      "host": "0.0.0.0",
+      "porta_lock": 7099,
+      "fonte": "smartthings",
+      "intervallo_netatmo_secondi": 120,
+      "database": "dati/pdc.db",
+      "sessione_giorni": 30,
+      "intervallo_pdc_secondi": 60
+    },
+    "bollitore": {
+      "_nota": "Litri del bollitore dell'acqua calda: servono a stimare in watt la perdita di calore (pagina Efficienza). Per il comando 'analisi', facoltativi: 'ricircolo_spento' = fasce orarie a ricircolo spento (es. '13:00-17:00,22:00-07:00') e 'ricircolo_dal' = da quando valgono ('GG-MM-AAAA HH:MM').",
+      "litri": 300,
+      "ricircolo_spento": "",
+      "ricircolo_dal": ""
+    },
+    "umidita": {
+      "_nota": "Umidita' in casa (dallo Smarther). Sopra 'giallo' compare il giallo in Dashboard e parte l'avviso Telegram 'Umidita' alta'; sopra 'rosso' il rosso e l'avviso 'molto alta'. Telegram scrive solo se la soglia resta superata per 'minuti'. L'avviso rientra quando scende di 'rientro_punti' sotto la soglia.",
+      "giallo": 60.0,
+      "rosso": 70.0,
+      "minuti": 30,
+      "rientro_punti": 2.0
+    },
+    "meteo": {
+      "_nota": "Posizione per il meteo del giorno nella Dashboard (card Esterna), da Open-Meteo. Scrivi le coordinate in gradi decimali; vuote ('') = meteo spento.",
+      "latitudine": "",
+      "longitudine": ""
+    },
+    "stazione": {
+      "_nota": "Facoltativo. Indirizzo dei DATI di una stazione meteo WeatherLink vicina (https://www.weatherlink.com/embeddablePage/getData/<codice>, col codice che sta nell’indirizzo della pagina della stazione). Il pannello ne legge ogni 10 minuti l'umidita' esterna (la mostra nella card Esterna) e la radiazione solare (la salva per le analisi). Vuoto = funzione spenta.",
+      "url": ""
+    },
+    "tariffa": {
+      "_nota": "Prezzo dell'energia elettrica in euro per kWh (con le tasse, per esempio 0.28). 0 = non mostrare i costi.",
+      "prezzo_kwh": 0.0
+    },
+    "accesso": {
+      "_nota": "Scrivi utente e password in chiaro qui, al prossimo avvio vengono trasformati in un hash e la password in chiaro viene cancellata. Oppure: python pdc_pannello.py imposta-password",
+      "utente": "",
+      "password": "",
+      "password_hash": "",
+      "chiave_proxy": ""
+    },
+    "netatmo": {
+      "client_id": "",
+      "client_secret": "",
+      "access_token": "",
+      "refresh_token": "",
+      "expires_at": 0,
+      "home_id": "",
+      "room_id": "",
+      "webhook_attivo": true,
+      "webhook_segreto": ""
+    },
+    "dispositivi": {
+      "_nota": "Facoltativo. IP e MAC si scrivono a mano e servono solo per mostrarli nella pagina Dispositivi. I loghi si mettono nella cartella 'dati/loghi' (smarther.svg, samsung.svg, ...).",
+      "ip_pdc": "",
+      "ip_smarther": "",
+      "mac_pdc": "",
+      "mac_smarther": "",
+      "modello_smarther": "",
+      "loghi_bianchi": false
+    },
+    "telegram": {},
+    "avvisi": {},
+    "allarmi": {},
+    "plugin": {}
+  },
+  "telegram": {
+    "_nota": "Scrivi qui bot_token e chat_id. Prova: python pdc_pannello.py telegram-prova",
+    "abilitato": true,
+    "bot_token": "",
+    "chat_id": ""
+  },
+  "avvisi": {
+    "nome_impianto": "Pompa di calore",
+    "promemoria_ore": 6,
+    "max_messaggi_ora": 20,
+    "silenzio_notturno": {
+      "attivo": false,
+      "da": "23:00",
+      "a": "07:00",
+      "anche_errori": false,
+      "oscillazione_gradi": 2.0
+    },
+    "riepilogo_mattina": {
+      "attivo": false,
+      "ora": "08:00"
+    }
+  },
+  "conservazione": {
+    "_nota": "Gli ultimi 'dati_completi_giorni' giorni restano dettagliati (un punto al minuto circa). Più indietro il pannello tiene una media ogni 'media_minuti' minuti: i grafici vecchi restano, il file non cresce. Lo fa da solo, di notte. Su richiesta: python pdc_pannello.py compatta",
+    "dati_completi_giorni": 365,
+    "media_minuti": 15,
+    "elimina_dati_grezzi_ciclo": true
+  },
+  "backup": {
+    "_nota": "Ogni notte il pannello fa un pacchetto .tar.xz (database, config.json, plugin e loghi) nella cartella indicata (di solito dati/backup). Senza 'bucket' resta li' (sullo stesso computer: copialo ogni tanto altrove) e si tengono le ultime 'copie'. Con 'bucket' (destinazione di rclone, per es. 'backup:nome-bucket') il pacchetto va in giornalieri/ (il primo del mese anche in mensili/) e la copia locale si cancella; la scadenza la decide il bucket. Se il caricamento non riesce la copia resta (al massimo 'copie') e si riprova. 'rclone_config': file di configurazione di rclone, se non e' quello predefinito. Su richiesta: python pdc_pannello.py backup",
+    "attivo": true,
+    "cartella": "dati/backup",
+    "copie": 7,
+    "bucket": "",
+    "rclone_config": ""
+  },
+  "campo_segreto_plugin": {
+    "et": "Segreto dell’indirizzo",
+    "aiuto": "Generato da solo al primo avvio. Per cambiarlo scrivine uno nuovo (da 24 a 64 caratteri tra lettere, numeri, trattino e underscore), oppure svuota il campo: ne esce uno nuovo. Poi ricarica i plugin e aggiorna l’indirizzo dove lo usi."
+  }
+}

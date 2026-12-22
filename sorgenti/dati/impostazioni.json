@@ -1,0 +1,304 @@
+{
+  "prima_delle_fonti": [
+    {
+      "id": "canali",
+      "propria": true,
+      "campi": [{"chiave": "telegram.abilitato", "tipo": "bool", "et": "Invia gli avvisi su Telegram"}]
+    },
+    {
+      "id": "umidita",
+      "propria": true,
+      "campi": [
+        {
+          "chiave": "umidita.giallo",
+          "tipo": "float",
+          "et": "Soglia gialla (%)",
+          "aiuto": "Predefinita 60. Sopra, il valore diventa giallo in Dashboard e parte l'avviso.",
+          "min": 20,
+          "max": 100
+        },
+        {
+          "chiave": "umidita.rosso",
+          "tipo": "float",
+          "et": "Soglia rossa (%)",
+          "aiuto": "Predefinita 70. Deve essere maggiore della gialla.",
+          "min": 20,
+          "max": 100
+        },
+        {
+          "chiave": "umidita.minuti",
+          "tipo": "int",
+          "et": "Avvisa dopo (minuti di fila)",
+          "aiuto": "Evita gli avvisi per un picco breve (una doccia).",
+          "min": 1,
+          "max": 1440
+        },
+        {
+          "chiave": "umidita.rientro_punti",
+          "tipo": "float",
+          "et": "Rientro sotto la soglia di (punti)",
+          "aiuto": "Evita messaggi continui se l'umidità oscilla attorno alla soglia.",
+          "min": 0,
+          "max": 20
+        }
+      ]
+    },
+    {
+      "id": "consegna",
+      "propria": true,
+      "campi": [
+        {"chiave": "avvisi.silenzio_notturno.attivo", "tipo": "bool", "et": "Silenzio notturno attivo"},
+        {"chiave": "avvisi.silenzio_notturno.da", "tipo": "ora", "et": "Dalle"},
+        {"chiave": "avvisi.silenzio_notturno.a", "tipo": "ora", "et": "Alle"},
+        {"chiave": "avvisi.silenzio_notturno.anche_errori", "tipo": "bool", "et": "Silenzia anche gli errori gravi"},
+        {
+          "chiave": "avvisi.silenzio_notturno.oscillazione_gradi",
+          "tipo": "float",
+          "et": "Oscillazione notturna da segnalare (°C)",
+          "aiuto": "Nel riepilogo del mattino (se attivo) aggiungo cosa è successo durante il silenzio: temperatura in casa variata di almeno questi gradi, umidità sopra la soglia gialla, avvisi scattati.",
+          "min": 0.5,
+          "max": 20
+        },
+        {
+          "chiave": "avvisi.promemoria_ore",
+          "tipo": "float",
+          "et": "Promemoria ogni (ore)",
+          "aiuto": "Se l'anomalia resta aperta. 0 = mai.",
+          "min": 0,
+          "max": 168
+        },
+        {"chiave": "avvisi.max_messaggi_ora", "tipo": "int", "et": "Massimo messaggi all'ora", "min": 1, "max": 200},
+        {"chiave": "avvisi.riepilogo_mattina.attivo", "tipo": "bool", "et": "Riepilogo di ieri ogni mattina"},
+        {"chiave": "avvisi.riepilogo_mattina.ora", "tipo": "ora", "et": "Ora del riepilogo"}
+      ]
+    },
+    {
+      "id": "testi",
+      "titolo": "Testi dei messaggi",
+      "nota": "Valgono per Telegram e per le notifiche (che mostrano il testo senza formattazione). HTML semplice (<b>grassetto</b>, <i>corsivo</i>). Segnaposto: {impianto} {testo} {titolo} {ora} {data} {durata}. Il riepilogo ha i suoi: {energia} {cop} {ore_casa} {ore_acs} {cicli} {casa_min} {casa_max} {esterna} {anomalie}.",
+      "campi": [
+        {"chiave": "avvisi.nome_impianto", "tipo": "testo", "et": "Nome mostrato nei messaggi"},
+        {"chiave": "avvisi.messaggi.apertura_errore", "tipo": "lungo", "et": "Problema grave"},
+        {"chiave": "avvisi.messaggi.apertura_avviso", "tipo": "lungo", "et": "Avviso"},
+        {"chiave": "avvisi.messaggi.ripristino", "tipo": "lungo", "et": "Tutto risolto"},
+        {"chiave": "avvisi.messaggi.promemoria", "tipo": "lungo", "et": "Promemoria"},
+        {"chiave": "avvisi.messaggi.riepilogo", "tipo": "lungo", "et": "Riepilogo del mattino"},
+        {
+          "chiave": "avvisi.messaggi.sbrinamento_inizio",
+          "tipo": "lungo",
+          "et": "Sbrinamento iniziato",
+          "aiuto": "Segnaposto: {impianto} {esterna} {ora}."
+        },
+        {
+          "chiave": "avvisi.messaggi.sbrinamento_fine",
+          "tipo": "lungo",
+          "et": "Sbrinamento finito",
+          "aiuto": "Segnaposto: {impianto} {durata} {consumo}."
+        },
+        {
+          "chiave": "avvisi.messaggi.finestre_chiudi",
+          "tipo": "lungo",
+          "et": "Puoi chiudere le finestre",
+          "aiuto": "Segnaposto: {impianto} {calo} {um}."
+        }
+      ]
+    }
+  ],
+  "dopo_le_fonti": [
+    {
+      "id": "netatmo",
+      "titolo": "Netatmo (Smarther)",
+      "campi": [
+        {"chiave": "netatmo.home_id", "tipo": "testo", "et": "ID della casa"},
+        {"chiave": "netatmo.room_id", "tipo": "testo", "et": "ID della stanza (Smarther)"},
+        {
+          "chiave": "generale.intervallo_netatmo_secondi",
+          "tipo": "int",
+          "et": "Leggi lo Smarther ogni (secondi)",
+          "min": 30,
+          "max": 3600
+        },
+        {
+          "chiave": "netatmo.webhook_attivo",
+          "tipo": "bool",
+          "et": "Usa i webhook di Netatmo (serve l’indirizzo pubblico in config.json)",
+          "aiuto": "Netatmo avvisa il pannello appena lo Smarther cambia qualcosa, e lo Smarther si legge davvero solo ogni 15 minuti. Se manca l’indirizzo o qualcosa non torna, il pannello legge come prima."
+        }
+      ]
+    },
+    {
+      "id": "stazione",
+      "titolo": "Stazione meteo vicina (umidità e sole)",
+      "nota": "Facoltativo. Incolla l'indirizzo dei dati grezzi di una stazione WeatherLink vicina (https://www.weatherlink.com/embeddablePage/getData/<codice>, col codice che sta nell’indirizzo della pagina della stazione). Il pannello ogni 10 minuti legge l'umidità, che mostra nella card Esterna della Dashboard, e la radiazione solare, che salva per le analisi. Vuoto = funzione spenta.",
+      "campi": [
+        {
+          "chiave": "stazione.url",
+          "tipo": "testo",
+          "et": "Indirizzo dei dati",
+          "aiuto": "Deve iniziare con https:// e stare su weatherlink.com."
+        }
+      ]
+    },
+    {
+      "id": "telegram",
+      "titolo": "Telegram",
+      "nota": "Il token del bot si può inserire qui oppure in un tuo file .json (per esempio quello di un altro bot): se il file è indicato ha la precedenza. Gli avvisi si accendono e si provano in Impostazioni → Avvisi.",
+      "campi": [
+        {
+          "chiave": "telegram.bot_token",
+          "tipo": "segreto",
+          "et": "Token del bot",
+          "aiuto": "Quello che ti ha dato BotFather."
+        },
+        {"chiave": "telegram.chat_id", "tipo": "testo", "et": "Chat ID", "aiuto": "Il tuo numero di chat con il bot."}
+      ]
+    },
+    {
+      "id": "dispositivi",
+      "titolo": "Dispositivi",
+      "nota": "Per la pagina Dispositivi. Tutto facoltativo. I loghi non li fornisco io: metti i tuoi file nella cartella \"dati/loghi\" (smarther.svg, samsung.svg, netatmo.svg, bticino.svg; vanno bene anche .png).",
+      "campi": [
+        {
+          "chiave": "dispositivi.ip_pdc",
+          "tipo": "testo",
+          "et": "IP della pompa di calore",
+          "aiuto": "Per es. 192.168.1.50. La pompa non lo comunica: serve solo per mostrarlo nella pagina Dispositivi."
+        },
+        {
+          "chiave": "dispositivi.mac_pdc",
+          "tipo": "testo",
+          "et": "MAC della pompa di calore",
+          "aiuto": "Per es. 28:6B:B4:00:00:00. Lo trovi nel router."
+        },
+        {
+          "chiave": "dispositivi.ip_smarther",
+          "tipo": "testo",
+          "et": "IP dello Smarther",
+          "aiuto": "Per es. 192.168.1.51."
+        },
+        {
+          "chiave": "dispositivi.mac_smarther",
+          "tipo": "testo",
+          "et": "MAC dello Smarther",
+          "aiuto": "Se lo lasci vuoto si usa quello che comunica Netatmo."
+        },
+        {
+          "chiave": "dispositivi.modello_smarther",
+          "tipo": "scelta",
+          "et": "Modello dello Smarther",
+          "aiuto": "Netatmo dice solo \"BNS\": qui scegli l'articolo che hai (è scritto sulla scatola o sul retro).",
+          "opzioni": [
+            ["", "Non specificato"],
+            ["XW8002", "XW8002 · da incasso"],
+            ["XM8002", "XM8002 · da incasso"],
+            ["XG8002", "XG8002 · da incasso"],
+            ["XW8002W", "XW8002W · da parete (solo bianco)"]
+          ]
+        },
+        {
+          "chiave": "dispositivi.loghi_bianchi",
+          "tipo": "bool",
+          "et": "Mostra i loghi in bianco",
+          "aiuto": "Utile se un logo è scuro e sul tema scuro non si legge."
+        }
+      ]
+    },
+    {
+      "id": "accessoweb",
+      "titolo": "Durata dell’accesso",
+      "campi": [
+        {
+          "chiave": "generale.sessione_giorni",
+          "tipo": "int",
+          "et": "Giorni prima di rifare il login",
+          "min": 1,
+          "max": 365
+        }
+      ]
+    },
+    {
+      "id": "tariffa",
+      "titolo": "Costo dell'energia",
+      "nota": "Se metti il prezzo, il pannello mostra quanto costa l'energia della pompa (stima: kWh della pompa per il prezzo, senza quota fissa).",
+      "campi": [
+        {
+          "chiave": "tariffa.prezzo_kwh",
+          "tipo": "float",
+          "et": "Prezzo dell'energia (€ per kWh)",
+          "aiuto": "Per esempio 0.28. Con 0 i costi non si vedono.",
+          "min": 0,
+          "max": 5
+        }
+      ]
+    },
+    {
+      "id": "bollitore",
+      "titolo": "Bollitore",
+      "nota": "Serve alla «Salute del bollitore» (pagina Efficienza) per trasformare il calo di temperatura di notte in watt.",
+      "campi": [
+        {
+          "chiave": "bollitore.litri",
+          "tipo": "int",
+          "et": "Litri del bollitore",
+          "aiuto": "Per es. 300.",
+          "min": 50,
+          "max": 2000
+        }
+      ]
+    },
+    {
+      "id": "storico",
+      "titolo": "Storico dei dati",
+      "nota": "Più indietro dei giorni indicati tengo una media ogni N minuti invece di un punto al minuto: i grafici vecchi restano ma il database non cresce all'infinito.",
+      "campi": [
+        {
+          "chiave": "conservazione.dati_completi_giorni",
+          "tipo": "int",
+          "et": "Giorni con dati dettagliati",
+          "min": 30,
+          "max": 3650
+        },
+        {
+          "chiave": "conservazione.media_minuti",
+          "tipo": "int",
+          "et": "Dopo, una media ogni (minuti)",
+          "min": 5,
+          "max": 240
+        }
+      ]
+    },
+    {
+      "id": "backup",
+      "titolo": "Backup",
+      "nota": "Ogni notte il pannello fa un pacchetto .tar.xz con database, config.json, plugin e loghi nella cartella \"dati/backup\"; se in config.json è indicato un bucket lo carica lì e cancella la copia locale. Per rimettere una copia: python pdc_pannello.py ripristina (a pannello fermo).",
+      "campi": [
+        {"chiave": "backup.attivo", "tipo": "bool", "et": "Backup automatico notturno"},
+        {
+          "chiave": "backup.copie",
+          "tipo": "int",
+          "et": "Quante copie tenere sul disco",
+          "aiuto": "Le più vecchie vengono cancellate. Con il bucket è il tetto delle copie non ancora caricate (la scadenza di quelle caricate la decide il bucket).",
+          "min": 1,
+          "max": 60
+        }
+      ]
+    }
+  ],
+  "tab": {
+    "telegram": "collegamenti",
+    "canali": "avvisi",
+    "consegna": "avvisi",
+    "umidita": "avvisi",
+    "testi": "avvisi",
+    "collegamenti": "collegamenti",
+    "refresh": "collegamenti",
+    "netatmo": "collegamenti",
+    "stazione": "collegamenti",
+    "accessoweb": "accesso",
+    "dispositivi": "collegamenti",
+    "tariffa": "dati",
+    "bollitore": "dati",
+    "backup": "dati",
+    "storico": "dati"
+  }
+}

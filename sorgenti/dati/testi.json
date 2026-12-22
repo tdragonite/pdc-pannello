@@ -1,0 +1,176 @@
+{
+  "nomi_parti": {
+    "nucleo": "nucleo della raccolta dati",
+    "web": "pagine e API",
+    "avvisi": "avvisi",
+    "impostazioni": "Impostazioni",
+    "manutenzione": "backup e manutenzione",
+    "dispositivi": "Dispositivi",
+    "controlli": "comandi a pompa e Smarther",
+    "plugin": "plugin e integrazioni",
+    "aggiorna": "aggiornamento a caldo",
+    "comandi": "avvio e comandi"
+  },
+  "nome_comando": {
+    "riscaldamento": "Riscaldamento casa",
+    "acqua": "Acqua calda sanitaria",
+    "smarther": "Smarther"
+  },
+  "nomi_modo_acs": {
+    "std": "Standard",
+    "eco": "Eco",
+    "power": "Potenza",
+    "force": "Forzato"
+  },
+  "fsv_demo": {
+    "1031": 70,
+    "1032": 25,
+    "1051": 55,
+    "1052": 40,
+    "2011": -5,
+    "2012": 19,
+    "2021": 37,
+    "2022": 26,
+    "2031": 50,
+    "2032": 35,
+    "2091": 1,
+    "2092": 1,
+    "2093": 4,
+    "3011": 1,
+    "3071": 0,
+    "4011": 0,
+    "4012": 0,
+    "4021": 0,
+    "4042": 10,
+    "4061": 0
+  },
+  "manifest": {
+    "name": "Pompa di calore",
+    "short_name": "PDC",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#12100e",
+    "theme_color": "#12100e",
+    "lang": "it",
+    "icons": [
+      {
+        "src": "/icona.png",
+        "sizes": "180x180",
+        "type": "image/png"
+      }
+    ]
+  },
+  "avvio_formati": [
+    [
+      440,
+      956,
+      3
+    ],
+    [
+      430,
+      932,
+      3
+    ],
+    [
+      428,
+      926,
+      3
+    ],
+    [
+      420,
+      912,
+      3
+    ],
+    [
+      414,
+      896,
+      3
+    ],
+    [
+      414,
+      896,
+      2
+    ],
+    [
+      414,
+      736,
+      3
+    ],
+    [
+      402,
+      874,
+      3
+    ],
+    [
+      393,
+      852,
+      3
+    ],
+    [
+      390,
+      844,
+      3
+    ],
+    [
+      375,
+      812,
+      3
+    ],
+    [
+      375,
+      667,
+      2
+    ]
+  ],
+  "giorni_brevi": [
+    "Lun",
+    "Mar",
+    "Mer",
+    "Gio",
+    "Ven",
+    "Sab",
+    "Dom"
+  ],
+  "loghi_nomi": [
+    "smarther",
+    "samsung",
+    "netatmo",
+    "bticino"
+  ],
+  "loghi_tipi": {
+    "svg": "image/svg+xml",
+    "png": "image/png",
+    "webp": "image/webp",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg"
+  },
+  "dati_personali": [
+    "address",
+    "altitude",
+    "city",
+    "coordinates",
+    "country",
+    "email",
+    "installedAppId",
+    "lat",
+    "latitude",
+    "locationId",
+    "lon",
+    "longitude",
+    "mail",
+    "ownerId",
+    "pseudo",
+    "roomId",
+    "street",
+    "user",
+    "zip"
+  ],
+  "soglie_esterna": [
+    -5,
+    0,
+    5,
+    10,
+    15,
+    20
+  ]
+}

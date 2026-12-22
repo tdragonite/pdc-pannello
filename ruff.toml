@@ -1,0 +1,13 @@
+# Controllo di stile: `ruff check pdc_pannello.py pdc_strumenti.py plugin_esempio` (sui file costruiti: i pezzi da soli non si reggono).
+target-version = "py311"      # il minimo che il pannello dichiara
+
+[lint]
+external = ["PLR0913"]   # usato solo da prove/misura-python.sh
+ignore = [
+    "BLE001",   # catch larghi voluti: un giro, un plugin o una richiesta che falliscono non fermano il pannello
+    "TRY004",   # valori sbagliati in config: restano ValueError, e' quello che i chiamanti prendono
+    "S102",     # exec: e' l'aggiornamento a caldo
+    "UP036",    # il controllo della versione di Python avvisa chi lo lancia con uno vecchio
+    "RUF012",   # tabelle di classe che nessuno modifica
+    "EXE001", "I001", "PIE800", "ISC004", "C405",   # effetti dell'incollare i pezzi e i dati in un file solo
+]

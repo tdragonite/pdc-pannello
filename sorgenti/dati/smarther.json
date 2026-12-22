@@ -1,0 +1,37 @@
+{
+  "wifi": [[56, "ottima", "si"], [71, "buona", "si"], [86, "sufficiente", "warn"], [999, "debole", "off"]],
+  "modi_brevi": {"schedule": "programma", "home": "programma", "manual": "manuale", "away": "assente", "hg": "antigelo", "off": "spento",
+    "max": "massimo"},
+  "modi": {
+    "schedule": "Programma",
+    "home": "Programma (in casa)",
+    "manual": "Manuale",
+    "away": "Assente",
+    "hg": "Antigelo",
+    "off": "Spento",
+    "max": "Massimo"
+  },
+  "catalogo": [
+    ["Alimentazione", "110-240 V~ 50/60 Hz, 2 W max"],
+    ["Uscita", "1 contatto in scambio libero da potenziale, 5(2) A"],
+    ["Regolazione", "5-40 °C, passi di 0,5 °C"],
+    ["Wi-Fi", "802.11 b/g/n, 2,4 GHz, WPA/WPA2"],
+    ["Funzioni sul termostato", "Temperatura manuale e Boost (30, 60 o 90 minuti)"],
+    ["Senza internet", "Continua a seguire il programma impostato (la app non funziona da remoto)"]
+  ],
+  "articoli": {
+    "XW8002": [
+      "Da incasso (scatole 503E o tonde art. 500; cartongesso PB503/PB502)",
+      "Bianco, nero o sabbia (secondo l'articolo)"
+    ],
+    "XM8002": [
+      "Da incasso (scatole 503E o tonde art. 500; cartongesso PB503/PB502)",
+      "Bianco, nero o sabbia (secondo l'articolo)"
+    ],
+    "XG8002": [
+      "Da incasso (scatole 503E o tonde art. 500; cartongesso PB503/PB502)",
+      "Bianco, nero o sabbia (secondo l'articolo)"
+    ],
+    "XW8002W": ["Da parete (viti e tasselli)", "Solo bianco"]
+  }
+}

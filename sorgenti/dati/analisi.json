@@ -1,0 +1,78 @@
+{
+  "gruppi": [
+    [
+      "temp",
+      "Temperature",
+      "°C",
+      [
+        ["ciclo.esterna", "Esterna", "est", 0],
+        ["risc.acqua", "Mandata", "casa", 0],
+        ["ciclo.ritorno", "Ritorno", "ritorno", 0],
+        ["acs.temperatura", "Acqua calda", "acs", 0],
+        ["risc.setpoint", "Target mandata", "casa", 1]
+      ]
+    ],
+    [
+      "casa",
+      "Temperatura ambiente · Smarther",
+      "°C",
+      [["casa.temperatura", "Temperatura", "amb", 0], ["casa.setpoint", "Target", "amb", 1]]
+    ],
+    ["umid", "Umidità · Smarther", "%", [["casa.umidita", "Umidità", "umid", 0]]],
+    [
+      "circuito",
+      "Compressore, portata e pompa",
+      "",
+      [
+        ["ciclo.freq_compressore", "Compressore", "amb", 0, "Hz", 0, 1],
+        ["ciclo.freq_target", "Target", "amb", "ciclo.freq_compressore", "Hz", 0, 0],
+        ["ciclo.vel_pompa", "Pompa", "en", 0, "%", 0, 0],
+        ["ciclo.portata", "Portata", "est", 0, "L/min", 1, 0]
+      ]
+    ],
+    ["pot", "Potenza elettrica", "W", [["pot.watt", "Potenza", "en", 0]]],
+    [
+      "gas",
+      "Gas refrigerante",
+      "°C",
+      [
+        ["ciclo.scarico", "Scarico", "casa", 0],
+        ["ciclo.evaporazione", "Evaporazione", "acs", 0],
+        ["ciclo.aspirazione", "Aspirazione", "est", 0]
+      ]
+    ]
+  ],
+  "escluse": ["info.pdc.id_ocf", "info.pdc.vid", "info.pdc.registrata", "info.pdc.nome", "info.pdc.descrizione", "info.nt.id", "info.nt.casa", "info.nt.nome", "info.nt.stanza", "info.pdc.seriale", "info.nt.casa_id", "info.nt.stanza_id"],
+  "config_ammesse": ["intervallo_pdc_secondi", "intervallo_netatmo_secondi", "litri", "prezzo_kwh"],
+  "profilo_esterna": {
+    "mandata": "ciclo.mandata",
+    "ritorno": "ciclo.ritorno",
+    "portata": "ciclo.portata",
+    "potenza_w": "pot.watt",
+    "vel_pompa": "ciclo.vel_pompa"
+  },
+  "profilo_orario": {
+    "esterna": "ciclo.esterna",
+    "casa": "casa.temperatura",
+    "umidita_casa": "casa.umidita",
+    "umidita_esterna": "esterna.umidita",
+    "radiazione_w_m2": "esterna.radsolare",
+    "potenza_w": "pot.watt",
+    "richiesta_calore_pct": "casa.richiesta_calore",
+    "compressore_hz": "ciclo.freq_compressore",
+    "mandata": "ciclo.mandata",
+    "acqua_calda": "acs.temperatura"
+  },
+  "medie_giornaliere": {
+    "esterna": "ciclo.esterna",
+    "casa": "casa.temperatura",
+    "umidita_casa": "casa.umidita",
+    "umidita_esterna": "esterna.umidita",
+    "setpoint": "casa.setpoint",
+    "mandata": "ciclo.mandata",
+    "ritorno": "ciclo.ritorno",
+    "acqua_calda": "acs.temperatura",
+    "potenza_w": "pot.watt",
+    "freq_hz": "ciclo.freq_compressore"
+  }
+}

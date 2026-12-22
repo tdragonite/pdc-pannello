@@ -1,0 +1,30 @@
+{
+  "cose": {
+    "acs_setpoint": {
+      "nome": "Temperatura obiettivo acqua calda",
+      "gruppo": "Acqua calda",
+      "serie": "acs.setpoint",
+      "tipo": "num",
+      "unita": "°C"
+    },
+    "acs_modo": {"nome": "Modo acqua calda", "gruppo": "Acqua calda", "serie": "pdc.modo", "tipo": "txt", "unita": ""},
+    "pompa_modo": {"nome": "Modo della pompa", "gruppo": "Pompa", "serie": "risc.modo", "tipo": "txt", "unita": ""}
+  },
+  "modi": {
+    "acs_modo": [
+      ["eco", "Eco", "Scalda con la sola pompa di calore e tiene l'acqua un po' più fredda (vedi FSV 5021)."],
+      ["std", "Standard", ""],
+      ["power", "Potenza", "Scalda più in fretta: la resistenza del bollitore, se c'è, parte subito."],
+      [
+        "force",
+        "Forzato",
+        "Scalda subito al massimo dello sforzo (lo usa anche il Boost). Se l'FSV 3051 è attivo si ferma da solo dopo la durata di 3052."
+      ]
+    ],
+    "pompa_modo": [
+      ["heat", "Riscaldamento", ""],
+      ["cool", "Raffrescamento", "Manda acqua FREDDA nel circuito: d'inverno la casa si raffredda."],
+      ["auto", "Automatico", "La pompa sceglie da sola tra caldo e freddo."]
+    ]
+  }
+}

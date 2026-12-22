@@ -1,0 +1,21 @@
+/* ---------- spazi interni delle schede: tutti qui ---------- */
+.card{padding:15px 16px 9px}
+.gr{padding-block:11px 9px}
+.card:has(>.assi){padding-block:11px}
+.card:has(>.tiles+.nota-sez){padding-bottom:16px}
+.card:has(>#sistema){padding-bottom:4px}
+.fsv-gr:not([open]){padding-bottom:15px}
+details.riq.card{padding-block:12px}
+/* cosa aggiunge l'ultimo elemento in fondo a una scheda */
+.card>.avviso:last-child,.card>:last-child>.avviso:last-child{margin-bottom:3px}
+.card>.nota-sez:last-child:has(>.avviso){margin-bottom:0}
+.righe>.voce:last-child,.card>.voce:last-child{padding-bottom:7px}
+.riga-a:last-child:not([open])>summary{margin-bottom:-5px}
+.riga-a:last-child[open]>.riq-c{padding-bottom:7px}
+@media (max-width:760px){
+  .card{padding:13px 13px 8px}
+  .gr{padding-block:9px 7px}
+  .card:has(>.assi){padding-block:9px}
+  .card:has(>.tiles+.nota-sez){padding-bottom:13px}
+  details.riq.card{padding-block:10.5px}
+}

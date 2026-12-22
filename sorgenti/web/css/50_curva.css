@@ -1,0 +1,41 @@
+/* ---------- curva ---------- */
+.curva svg{width:100%;height:auto;display:block}
+#curva{position:relative;flex:1;display:flex;flex-direction:column}
+#curva svg{margin-block:auto}   /* colonne alte uguali: lo spazio in più va metà sopra e metà sotto il disegno */
+.curva text{fill:var(--mut);font-size:11.5px;font-family:inherit}
+.curva .ass{fill:var(--mut2);font-size:11.5px}
+.box2{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.bx{border-radius:12px;border:1px solid var(--linea);min-width:0}
+.tn{background:color-mix(in srgb,var(--c) 9%,transparent)}
+.c-casa{--c:var(--casa)}.c-acs{--c:var(--acs)}.c-est{--c:var(--est)}.c-en{--c:var(--en)}.c-ok{--c:var(--ok)}.c-bad{--c:var(--bad)}
+.eti{font-size:11.5px;letter-spacing:.8px;text-transform:uppercase;color:var(--mut2);font-weight:650}
+.box2 small{display:block}
+.box2>.bx{padding:8px 12px 9px}
+.box2 p{margin:2px 0 0;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 9px}
+.box2 b{font-size:19px;font-weight:700;letter-spacing:-.5px;line-height:1.15;font-variant-numeric:tabular-nums}
+.box2 span{font-size:12.5px;color:var(--mut)}
+.box2>.bx:nth-child(3){grid-column:1/-1}
+.box2 strong{font-weight:700;color:var(--txt)}
+.nota-cv{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:3px;color:var(--mut2);font-size:12.5px;line-height:1.45}
+.nota-cv li{display:flex;gap:9px;align-items:center}
+.nota-cv i{flex:none}
+.nota-cv.zone .lg{width:18px;height:3px;border-radius:2px;vertical-align:3px;background:linear-gradient(90deg,var(--acs),var(--est))}
+.nota-cv .pt{background:color-mix(in srgb,var(--casa) 70%,transparent)}
+.nota-cv .av{width:8px;height:8px;margin:0 5px;border-radius:50%;background:var(--warn)}
+.nota-cv .in{width:11px;height:11px;margin:0 3.5px;border-radius:50%;border:1.5px solid var(--mut2);position:relative}
+.nota-cv .in:after{content:"";position:absolute;left:50%;top:2px;width:1.5px;height:4px;margin-left:-.75px;background:var(--mut2)}
+.nota-cv.zone{margin:14px 0 4px}
+.nota-cv.zone li{gap:0}
+.nota-cv .zn{background:color-mix(in srgb,var(--z) 40%,transparent)}
+.zn.casa{--z:var(--casa)}.zn.acs{--z:var(--acs)}.zn.fin{--z:var(--est)}
+.nota-cv .zn.nodati{background:repeating-linear-gradient(135deg,var(--mut2) 0 1px,transparent 1px 4px)}
+.come-t.graf{margin:4px 0}
+.come-t.graf span{display:block}
+.come-t.graf .tt{display:none}
+@media (hover:none){.come-t.graf .tt{display:block}
+.come-t.graf .pc{display:none}}
+.vuoto{color:var(--mut);font-size:14px;padding:30px 6px;text-align:center}
+
+@keyframes batte{50%{opacity:.25;transform:scale(.65)}}
+@keyframes flash{0%{color:#fff;text-shadow:0 0 14px var(--acc,#fff)}100%{text-shadow:none}}
+
