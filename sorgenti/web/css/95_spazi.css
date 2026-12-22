@@ -19,3 +19,5 @@ details.riq.card{padding-block:12px}
   .card:has(>.tiles+.nota-sez){padding-bottom:13px}
   details.riq.card{padding-block:10.5px}
 }
+.reg-log>:first-child{margin-top:0;padding-top:0}
+.reg-log>:last-child{padding-bottom:0}

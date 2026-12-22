@@ -46,8 +46,8 @@ async function caricaRegistro() {
 }
 const pesoTxt = b => b >= 1e6 ? `${num(b / 1e6, 1)} MB` : `${num(b / 1e3, 0)} KB`;
 const righeRegistro = d => d.righe.filter(r => !S.solo || ['WARNING', 'ERROR', 'CRITICAL'].includes(r.livello));   // con «Solo avvisi ed errori» spuntato
-// «gg/mm hh:mm:ss LIVELLO messaggio» -> [tutto, giorno, ora, messaggio]; le righe di un errore lungo restano come sono
-const RIGA_LOG = /^(\d\d\/\d\d) (\d\d:\d\d):\d\d \w+ ([\s\S]*)$/;
+// «gg/mm hh:mm:ss LIVELLO messaggio» -> [tutto, giorno, orario, messaggio]; le righe di un errore lungo restano come sono
+const RIGA_LOG = /^(\d\d\/\d\d) (\d\d:\d\d:\d\d) \w+ ([\s\S]*)$/;
 function voceLog(r) {
   const [, , alle = '', msg = r.testo] = r.testo.match(RIGA_LOG) || [];
   const colore = r.livello === 'WARNING' ? 'en' : ['ERROR', 'CRITICAL'].includes(r.livello) ? 'bad' : 'no';

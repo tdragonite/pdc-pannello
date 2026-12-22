@@ -268,6 +268,9 @@ const tipici = d => S.confronto && d.tipici && Object.keys(d.tipici).length ? d.
 // Cornice comune dei grafici di Efficienza: scala da zero, colonna dei numeri, apertura dell'svg
 function cornice(tipo, mx, passi, W, tel, B = 24) {
   const H = 210, R = tel ? 7 : 6, T = 14, ph = H - T - B, sc = scalaNice(0, mx, passi); sc.lo = 0;
+  // l'ultima tacca sta sopra il valore più alto, non sotto
+  if (sc.tick.at(-1) < sc.hi) sc.tick.push(+(sc.tick.at(-1) + sc.passo).toFixed(6));
+  sc.hi = sc.tick.at(-1);
   const L = larghezzaNumeriY(sc, tel), Y = v => T + ph - v / sc.hi * ph;
   return {H, T, ph, L, pw: W - L - R, sc, Y, apri: `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" data-ef="${tipo}">${grigliaY(sc.tick.filter(v => v >= 0), Y, L, W, R, decimali(sc))}`};
 }
@@ -323,7 +326,7 @@ function barreGiorni(giorni, W, tip, tel) {
     if (g.cop != null) s += testoSvg(cx(i), (y - 4).toFixed(1), num(g.cop, 1), `text-anchor="middle" class="vt${n > 14 ? ' fitte' : ''}" data-i="${i}"`);
     return s + (conData(i, n) ? testoSvg(cx(i), H - 7, giornoBreve(g)) : '');
   };
-  return `${apri}${giorni.map(barra).join('')}${curEf(T, ph)}</svg>`;
+  return `${apri}${testoSvg(0, 3, 'kWh', 'class="ass"')}${giorni.map(barra).join('')}${curEf(T, ph)}</svg>`;
 }
 
 // il COP di un modo per fascia di temperatura esterna; il numero sta sopra il punto più alto della fascia e sotto il più basso
