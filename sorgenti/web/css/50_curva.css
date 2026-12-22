@@ -34,7 +34,8 @@
 .come-t.graf .tt{display:none}
 @media (hover:none){.come-t.graf .tt{display:block}
 .come-t.graf .pc{display:none}}
-.vuoto{color:var(--mut);font-size:14px;padding:30px 6px;text-align:center}
+.vuoto{color:var(--mut);font-size:14px;text-align:center}
+.vuoto:not(.card){padding:30px 6px}
 
 @keyframes batte{50%{opacity:.25;transform:scale(.65)}}
 @keyframes flash{0%{color:#fff;text-shadow:0 0 14px var(--acc,#fff)}100%{text-shadow:none}}

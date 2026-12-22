@@ -1,6 +1,5 @@
-/* ---------- spazi interni delle schede: tutti qui ---------- */
-.card{padding:15px 16px 9px}
-.gr{padding-block:11px 9px}
+/* ---------- spazi interni delle schede: tutti qui (quelli base di .card stanno con la scheda) ---------- */
+.gr{margin-top:14px;padding-block:11px 9px}
 .card:has(>.assi){padding-block:11px}
 .card:has(>.tiles+.nota-sez){padding-bottom:16px}
 .card:has(>#sistema){padding-bottom:4px}

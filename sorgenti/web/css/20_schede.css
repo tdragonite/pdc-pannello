@@ -2,7 +2,7 @@
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(215px,1fr));gap:var(--stacco);margin-bottom:var(--stacco)}
 .cards.c5{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
 .card{background:linear-gradient(180deg,var(--card2),var(--card) 55%);border:1px solid var(--linea);border-radius:var(--r);
-  position:relative;overflow:hidden;min-width:0}
+  position:relative;overflow:hidden;min-width:0;padding:15px 16px 9px}
 .card.acc::before{content:"";position:absolute;left:0;right:0;top:0;height:3px;background:var(--acc)}
 .ch{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
 /* l'etichetta di stato va a capo sotto il titolo se non c'e' spazio (vale a ogni larghezza, Safari compreso) */
