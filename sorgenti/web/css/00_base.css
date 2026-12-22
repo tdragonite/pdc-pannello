@@ -1,7 +1,7 @@
 /* --casa --acs --est --en --amb sono usati anche da app.js come var(--${nome}): non toglierli se nel CSS non si vedono */
 @font-face{font-family:Geist;font-weight:400 700;font-display:swap;src:url(geist-latin.woff2) format("woff2")}
 :root{
-  --bg:#12100e; --bg2:#171411; --card:#1c1916; --card2:#26211d; --linea:rgba(255,255,255,.07);
+  --bg:#12100e; --bg2:#171411; --etichetta:#0a0807; --card:#1c1916; --card2:#26211d; --linea:rgba(255,255,255,.07);
   --txt:#f5efe7; --mut:#bfb3a5; --mut2:#958a7d;
   --casa:#e4643f; --acs:#4791cc; --sbr:#ecd58a; --stacco:14px; --est:#2f9e74; --en:#c99321; --amb:#ad7cc4; --ok:#6cbf6c; --warn:var(--en); --bad:#e0524a; --giallo:#eab43c; --pioggia:#5fb0bd;
   --mono:ui-monospace,Consolas,monospace;

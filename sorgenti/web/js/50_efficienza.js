@@ -2,7 +2,7 @@
 const EF = {};
 const curEf = (T, ph, cols = []) => {
   const punti = cols.map(c => `<circle class="cur-d" r="4.5" fill="${c}" stroke="var(--card)" stroke-width="2" visibility="hidden"/>`).join('');
-  return `${punti}<line class="cur" x1="0" x2="0" y1="${T}" y2="${T + ph}" visibility="hidden"/><g class="cur-t" visibility="hidden"><rect class="cur-bg" rx="6" height="19"/>`
+  return `${punti}<line class="cur" x1="0" x2="0" y1="${T}" y2="${T + ph}" visibility="hidden"/><g class="cur-t" visibility="hidden"><rect class="cur-bg" rx="7" height="21"/>`
     + `<text class="cur-tx"></text></g>`;
 };
 const vEf = (v, u, n = 1) => ` <b>${v == null ? '—' : num(v, n) + (u ? ` ${u}` : '')}</b>`;
@@ -41,9 +41,9 @@ function cursoreEf(svg, e) {
   });
   const et = c.seg ? c.seg(i, (e.clientY - r.top) * (+svg.getAttribute('height') / r.height)) : c.lab[i];
   tx.setAttribute('visibility', et == null ? 'hidden' : 'visible');
-  const y1 = et == null ? c.T : c.T + 22;
+  const y1 = et == null ? c.T : c.T + 24;
   scritto(ln, {x1: x, x2: x, y1, ...(c.cima && {y2: Math.max(y1, c.cima(i))}), visibility: 'visible'});
-  if (et != null) { tx.querySelector('.cur-tx').textContent = et; piazzaEtichetta(tx, x, c.L, c.pw, c.T); }
+  if (et != null) { etichettaSvg(tx.querySelector('.cur-tx'), et); piazzaEtichetta(tx, x, c.L, c.pw, c.T); }
   // i numeri sopra le colonne che finirebbero sotto l'etichetta, e quello della colonna indicata, si nascondono
   const q = et != null && tx.querySelector('.cur-bg').getBBox();
   svg.querySelectorAll('.vt[data-i]').forEach(t => {
@@ -59,7 +59,8 @@ function togliCursoreEf() {
 }
 const orario = g => g.giorno.includes(' ');   // con un giorno solo le righe sono le ore: «aaaa-mm-gg hh»
 const giornoBreve = g => { if (orario(g)) return String(+g.giorno.slice(11)); const [, m, d] = g.giorno.split('-'); return `${d}/${m}`; };
-const quando = g => (orario(g) ? `ore ${giornoBreve(g)}` : giornoBreve(g));
+const oraPiena = h => `${String(h).padStart(2, '0')}:00`;
+const quando = g => (orario(g) ? `${oraPiena(+giornoBreve(g))}–${oraPiena(+giornoBreve(g) + 1)}` : giornoBreve(g));
 
 // confronto con il periodo di pari durata subito prima: differenza in % (null se il dato prima e' troppo piccolo)
 function diffPerc(ora_, prima, minimo = 0.5) {
@@ -285,29 +286,29 @@ function tracciato(punti) {
   }
   return p;
 }
-const cerchio = (x, y, r, col, titolo) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${col}"><title>${titolo}</title></circle>`;
+const cerchio = (x, y, r, col) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${col}"/>`;
 const testoSvg = (x, y, testo, altro = 'text-anchor="middle"') => `<text x="${x.toFixed(1)}" y="${y}" ${altro}>${testo}</text>`;
 // il «tipico» di un giorno sul grafico a barre: trattino e, se il consumo e' oltre il normale, un pallino rosso
-function segnoTipico(g, t, x, bw, y, yt, raggio) {
-  const titolo = `${giornoBreve(g)}: ${num(totEl(g), 1)} kWh · tipico per ${num(t.esterna, 0)}°C esterni: ${num(t.el, 1)} kWh (da ${t.n} giorni simili)`;
-  const linea = `<line x1="${(x - bw / 2 - 3).toFixed(1)}" x2="${(x + bw / 2 + 3).toFixed(1)}" y1="${yt.toFixed(1)}" y2="${yt.toFixed(1)}" class="tip-l"><title>${titolo}</title></line>`;
-  return linea + (t.sopra ? `<circle cx="${x.toFixed(1)}" cy="${(y - raggio).toFixed(1)}" r="3.2" class="tip-a"><title>${titolo} — sopra il normale</title></circle>` : '');
+function segnoTipico(t, x, bw, y, yt, raggio) {
+  const linea = `<line x1="${(x - bw / 2 - 3).toFixed(1)}" x2="${(x + bw / 2 + 3).toFixed(1)}" y1="${yt.toFixed(1)}" y2="${yt.toFixed(1)}" class="tip-l"/>`;
+  return linea + (t.sopra ? `<circle cx="${x.toFixed(1)}" cy="${(y - raggio).toFixed(1)}" r="3.2" class="tip-a"/>` : '');
 }
 function barreGiorni(giorni, W, tip, tel) {
   const n = giorni.length;
   const mx = Math.max(0, ...giorni.map(totEl), ...(tip ? Object.values(tip).map(t => t.el) : []));
   const {H, T, ph, L, pw, sc, Y, apri} = cornice('en', mx, 4, W, tel);
   const bw = Math.min(46, pw / n * 0.7), cx = i => L + pw / n * (i + 0.5);
-  const parti = [['el_riposo', nomeModo('riposo'), COL.riposo], ['el_sbr', nomeModo('sbr'), COLS.sbr], ['el_acs', nomeModo('acs'), COLS.acs], ['el_casa', nomeModo('casa'), COLS.casa]];
+  const parti = [['el_riposo', COL.riposo], ['el_sbr', COLS.sbr], ['el_acs', COLS.acs], ['el_casa', COLS.casa]];
   const alta = v => v / sc.hi * ph;
   // le fette di un giorno, dal basso: y = dove comincia in alto ciascuna
-  const fette = g => { let y = Y(0); return parti.map(([k, nome, c]) => { const h = alta(g[k]); if (h > 0) y -= h; return {k, nome, c, h, y}; }); };
-  // etichetta: il segmento sotto il dito; sopra la barra il totale e il COP
+  const fette = g => { let y = Y(0); return parti.map(([k, c]) => { const h = alta(g[k]); if (h > 0) y -= h; return {k, c, h, y}; }); };
+  // etichetta: la linea del tipico o il segmento sotto il dito; sopra la barra il totale e il COP
   const seg = (i, yy) => {
-    const g = giorni[i], f = fette(g).find(x => yy >= x.y);
-    if (f) return `${quando(g)} · ${f.nome} ${num(g[f.k], 1)} kWh`;
-    const cop = g.cop == null ? '' : ` · COP ${copApprossimato(EF.d, g.dt_casa, g.dt_acs) ? '~' : ''}${num(g.cop, 2)}`;
-    return `${quando(g)} · ${num(totEl(g), 1)} kWh${cop}`;
+    const g = giorni[i], f = fette(g).find(x => yy >= x.y), t = tip && tip[g.giorno];
+    if (t && Math.abs(yy - Y(t.el)) < 7) return [quando(g), [`tipico: ${t.n} giorni a ${num(t.esterna, 0)} °C`]];
+    if (f) return [quando(g), [`${num(g[f.k], 1)} kWh`, f.c]];
+    const cop = g.cop == null ? [] : [[`COP ${copApprossimato(EF.d, g.dt_casa, g.dt_acs) ? '~' : ''}${num(g.cop, 2)}`]];
+    return [quando(g), [`${num(totEl(g), 1)} kWh`], ...cop];
   };
   // la riga del cursore si ferma in cima alla colonna, senza tagliarla
   const cima = i => Y(totEl(giorni[i]));
@@ -317,15 +318,14 @@ function barreGiorni(giorni, W, tip, tel) {
   const unita = testoSvg(ux, uy, 'kWh', `class="ass" text-anchor="middle" transform="rotate(-90 ${ux} ${uy})"`);
   const barra = (g, i) => {
     let y = Y(0), s = '';
-    for (const {k, nome, c, h, y: su} of fette(g)) {
+    for (const {c, h, y: su} of fette(g)) {
       if (h <= 0) continue; y = su;
-      s += `<rect x="${(cx(i) - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, h).toFixed(1)}" fill="${c}">`
-      + `<title>${quando(g)}: ${nome} ${num(g[k], 1)} kWh</title></rect>`;
+      s += `<rect x="${(cx(i) - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(0.5, h).toFixed(1)}" fill="${c}"/>`;
     }
     s = `<g class="pila">${s}</g>`;   // le fette sono dritte: si arrotonda solo la cima della colonna
     const t = tip && tip[g.giorno];
     if (t && Y(t.el) < y && y - Y(t.el) < 15) y = Y(t.el);
-    if (t) s += segnoTipico(g, t, cx(i), bw, y, Y(t.el), n <= 10 ? 17 : 8);
+    if (t) s += segnoTipico(t, cx(i), bw, y, Y(t.el), n <= 10 ? 17 : 8);
     if (g.cop != null) s += testoSvg(cx(i), (y - 4).toFixed(1), num(g.cop, 1), `text-anchor="middle" class="vt${n > 14 ? ' fitte' : ''}" data-i="${i}"`);
     return s + (conData(i, n) ? testoSvg(cx(i), H - 7, giornoBreve(g)) : '');
   };
@@ -341,9 +341,14 @@ function serieFasce(bins, modo, X, Y) {
     const [px, py] = punti[i], o = altra.find(y => y.da === x.da);
     const sopra = !o || x.cop > o.cop || (x.cop === o.cop && modo === 'casa');
     const valore = b.length <= 12 ? testoSvg(px, (py + (sopra ? -8 : 15)).toFixed(1), num(x.cop, 1), 'text-anchor="middle" class="vt"') : '';
-    return cerchio(px, py, 4, col, `${x.da}…${x.a} °C esterni: COP ${num(x.cop, 2)} (${num(x.ore, 1)} h)`) + valore;
+    return cerchio(px, py, 4, col) + valore;
   }).join('');
   return `<path d="${tracciato(punti)}" fill="none" stroke="${col}" stroke-width="2.2" stroke-linejoin="round"/>${segni}`;
+}
+// fascia di temperatura e ore di lavoro di ogni modo che ne ha
+function etichettaFascia(bins, da) {
+  const ore = ['casa', 'acs'].flatMap(m => bins[m].filter(x => x.da === da).map(x => [`${num(x.ore, 1)} h`, COLS[m]]));
+  return [da < 0 ? `Fuori da ${da} a ${da + 2} °C` : `Fuori ${da}–${da + 2} °C`, ['lavoro'], ...ore];
 }
 function curvaCop(bins, W, tel) {
   const tutti = [...bins.casa, ...bins.acs];
@@ -352,7 +357,7 @@ function curvaCop(bins, W, tel) {
   const {H, T, ph, L, pw, Y, apri} = cornice('bin', mx, 5, W, tel, 34);
   const X = t => L + (t - x0) / Math.max(1, x1 - x0) * pw;
   const das = [...new Set(tutti.map(b => b.da))].sort((a, b) => a - b);
-  EF.bin = {bins: das, xs: das.map(t => X(t + 1)), lab: das.map(t => `${t}…${t + 2} °C`), L, pw, T,
+  EF.bin = {bins: das, xs: das.map(t => X(t + 1)), lab: das.map(t => etichettaFascia(bins, t)), L, pw, T,
     dots: i => ['casa', 'acs'].map(m => { const b = bins[m].find(x => x.da === das[i]); return b ? Y(b.cop) : null; })};
   let assi = '';
   for (let t = Math.ceil(x0 / 2) * 2; t <= x1; t += (x1 - x0 > 20 ? 5 : 2)) assi += testoSvg(X(t), H - 16, `${t}°`, `text-anchor="${X(t) > W - 14 ? 'end' : 'middle'}"`);

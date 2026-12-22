@@ -143,6 +143,17 @@ function ventBox(v) {
 
 // centra il tooltip su x senza farlo uscire da un riquadro largo «larg» (serve la larghezza vera, quindi va reso visibile prima)
 function centraTip(tip, x, larg) { const mezzo = tip.offsetWidth / 2 + 2; tip.style.left = `${Math.max(mezzo, Math.min(larg - mezzo, x))}px`; }
+// l'etichetta della barra dei modi non copre la legenda: va nel vuoto tra titolo e legenda, se non ci sta sotto la barra
+function piazzaTipModi(tip, w, x) {
+  const r = w.getBoundingClientRect(), testa = w.closest('.card').querySelector('.ch');
+  const titolo = testa.querySelector('h2').getBoundingClientRect(), leg = testa.querySelector('.riep').getBoundingClientRect();
+  const da = titolo.right - r.left + 8, a = (leg.top < titolo.bottom ? leg.left : r.right) - r.left - 8;
+  const sopra = tip.offsetWidth <= a - da, mezzo = tip.offsetWidth / 2;
+  tip.style.top = sopra ? `${titolo.top + titolo.height / 2 - r.top + tip.offsetHeight / 2}px` : `${r.height + 2}px`;
+  tip.style.transform = sopra ? '' : 'translate(-50%,0)';
+  if (sopra) tip.style.left = `${Math.max(da + mezzo, Math.min(a - mezzo, x))}px`;
+  else centraTip(tip, x, r.width);
+}
 function tooltipTimeline(e) {
   const w = $('#tlw'); if (!w || !w._m) return;
   const {m, da, span} = w._m, r = w.getBoundingClientRect();
@@ -150,11 +161,11 @@ function tooltipTimeline(e) {
   const i = m.segmenti.findIndex(x => t >= x[0] && t <= x[1]); if (i < 0) return;
   const s = m.segmenti[i], re = (m.reali || [])[i] || [s[0], s[1]], tip = $('#tip');   // orario e durata veri: il primo e l'ultimo tratto possono iniziare prima / finire dopo la finestra
   const g = (m.gruppi || [])[i];   // riscaldamento ripreso dopo l'acqua calda (compressore mai fermo): le info sono quelle totali, col primo tratto
-  tip.innerHTML = g
-    ? `<b style="color:${COL[s[2]]}">${NOMI[s[2]]}</b> · ${hhmm(g[0])}–${hhmm(g[1])} (${durata(g[2])})`
-    : `<b style="color:${s[2] === 'nodati' || s[2] === 'riposo' ? 'var(--mut)' : COL[s[2]]}">${NOMI[s[2]]}</b> · ${hhmm(re[0])}–${hhmm(re[1])} (${durata(Math.round((re[1] - re[0]) / 60))})`;
+  if (s[2] === 'nodati') { tip.hidden = true; return; }
+  const [dalle, alle, minuti] = g || [re[0], re[1], Math.round((re[1] - re[0]) / 60)];
+  tip.innerHTML = etichettaHtml([`${hhmm(dalle)}–${hhmm(alle)}`, [durata(minuti), s[2] === 'riposo' ? 'var(--mut)' : COL[s[2]]]]);
   tip.hidden = false;
-  centraTip(tip, f * r.width, r.width);
+  piazzaTipModi(tip, w, f * r.width);
 }
 
 function riga(k, v) { return `<div class="riga"><span>${k}</span><b>${v}</b></div>`; }
@@ -373,8 +384,8 @@ function tooltipCurva(e) {
   if (best < 0) { togliTipCurva(); return; }
   const p = m.pts[best];
   sceltaCurva(m, svg.querySelector(`[data-pc="${best}"]`));
-  const quando = m.lungo ? `${data(p[2], {day: 'numeric', month: 'numeric'})} ${hhmm(p[2])}` : hhmm(p[2]);
-  tip.innerHTML = `<b>${quando}</b><br>${num(p[0])}°C esterni · mandata ${num(p[1])}°C`;
+  const quando = m.lungo ? `${giornoMese(p[2])} ${hhmm(p[2])}` : hhmm(p[2]);
+  tip.innerHTML = etichettaHtml([quando, [`fuori ${num(p[0])} °C`], [`mandata ${num(p[1])} °C`]]);
   tip.hidden = false;
   const wr = w.getBoundingClientRect(), x = r.left + m.X(p[0]) * k - wr.left, y = r.top + m.Y(p[1]) * k - wr.top;
   centraTip(tip, x, wr.width);

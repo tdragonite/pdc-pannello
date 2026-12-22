@@ -23,7 +23,7 @@ Comandi:
     python pdc_pannello.py esporta-diagnostica  crea diagnostica.json (da allegare in chat se serve)
 """
 
-VERSIONE = "0.32.4"
+VERSIONE = "0.32.5"
 PASSWORD_MIN = 10        # lunghezza minima della password del pannello
 
 import contextlib

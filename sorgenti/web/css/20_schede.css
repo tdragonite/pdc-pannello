@@ -128,6 +128,8 @@
 /* telefono: valore sotto il nome, così anche con quattro voci restano su una fila */
 @media (max-width:513px){.riep{width:100%;flex-wrap:nowrap;justify-content:space-between;column-gap:8px}
 .riep span{display:grid;grid-template-columns:auto auto;justify-content:start;align-items:center}.riep b{grid-column:2}}
-.tip{position:absolute;top:-4px;transform:translate(-50%,-100%);background:#0a0807;border:1px solid var(--linea);border-radius:9px;
-  padding:6px 10px;font-size:12.5px;white-space:nowrap;pointer-events:none;z-index:4;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+.tip{position:absolute;top:-4px;transform:translate(-50%,-100%);background:var(--etichetta);border:1px solid var(--linea);border-radius:7px;
+  padding:1px 9px;font-size:12.5px;white-space:nowrap;pointer-events:none;z-index:4;box-shadow:0 6px 20px rgba(0,0,0,.5)}
+.tip span{margin-left:9px}
+.tip i{font-style:normal}
 

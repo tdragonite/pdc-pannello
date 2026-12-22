@@ -59,7 +59,7 @@ const S = {
   sub: leggiHash()[1] || '',
   range: ls.get('range', '24h'), rangeEff: ls.get('rangeEff', '7g'), custom: ls.get('custom', null),
   dati: null, sse: false, off: 0, solo: false, log: false, fetchedAt: 0, gW: 0, tel: false,
-  fine: null, grafici: null, zoom: null, vuoti: null, ripeti: null, mod: null, occ: {},   // grafici, spostamento e comandi
+  fine: null, grafici: null, zoom: null, ripeti: null, mod: null, occ: {},   // grafici, spostamento e comandi
   confronto: false, comeAperti: new Set(), dpag: null, fsvAperti: new Set(), clPlugin: '', opt: {}, meteoAperto: false, finScegli: 0, finSel: null,
   fuori: false, sporco: false, ricarica: false,
   fsvMod: null, fsvVal: '', fsvErr: '', fsvOcc: false, reg: null, regMod: null, regVal: '', regErr: '', regOcc: false,
@@ -213,6 +213,23 @@ function perGiorno(lista, rigaDi, giornoDi) {
   return [...giorni].map(([g, voci]) => `${g ? `<h3 class="et reg-g">${g}</h3>` : ''}${voci}`).join('');
 }
 // ---------- Dispositivi ----------
+// etichette al cursore, tutte uguali: il «quando», poi le voci [testo, colore del quadratino]
+function etichettaHtml([quando, ...voci]) {
+  return `<b>${quando}</b>` + voci.map(([t, c]) => `<span>${c ? `<i style="color:${c}">■</i> ` : ''}${t}</span>`).join('');
+}
+function etichettaSvg(txt, [quando, ...voci]) {
+  const pezzo = (testo, attributi) => {
+    const ts = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
+    for (const [k, v] of Object.entries(attributi)) ts.setAttribute(k, v);
+    ts.textContent = testo; txt.appendChild(ts);
+  };
+  txt.textContent = '';
+  pezzo(quando, {class: 'q'});
+  for (const [t, c] of voci) {
+    if (c) pezzo('■', {dx: 9, style: `fill:${c}`});
+    pezzo(t, {dx: c ? 4 : 9});
+  }
+}
 const dataLunga = t => new Date(t * 1000).toLocaleString('it-IT', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
 const MESI_IT = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
 // ---------- Efficienza ----------

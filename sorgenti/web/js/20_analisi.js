@@ -251,7 +251,7 @@ function cursoreGrafico(g, L, pw, T, ph) {
   const punti = g.linee.map((l, i) => `<circle class="cur-d" data-i="${i}" data-a="${l.asse || 0}" r="4.5" `
     + `cx="0" cy="0" fill="${coloreLinea(l)}" stroke="var(--card)" stroke-width="2" visibility="hidden"/>`).join('');
   return `${punti}<line class="cur" x1="0" x2="0" y1="${T}" y2="${T + ph}" visibility="hidden"/>
-    <g class="cur-t" visibility="hidden"><rect class="cur-bg" rx="6" height="19"/><text class="cur-tx"></text></g>
+    <g class="cur-t" visibility="hidden"><rect class="cur-bg" rx="7" height="21"/><text class="cur-tx"></text></g>
     <rect class="cattura" x="${L}" y="${T}" width="${pw}" height="${ph}" fill="transparent"/>`;
 }
 function graficoLineare(g, d, W, H) {
@@ -266,7 +266,6 @@ function graficoLineare(g, d, W, H) {
   const tt = tickTempo(d.da, d.a, tel ? 4 : 7), buco = g.id === 'pot' ? 3600 : Math.max(d.passo * 4, 1000);
   const mezzo = Math.max(d.passo, 120) / 2, mz = g.gradini ? mezzo : 0;
   const vuoti = periodiVuoti(g, d, buco, mz);
-  (S.vuoti = S.vuoti || {})[g.id] = vuoti;
   const dati1 = sc1 ? ` data-lo1="${sc1.lo}" data-hi1="${sc1.hi}"` : '';
   const orizzontale = (v, col) => `<line x1="${L}" x2="${W - R}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="${col}" stroke-width="1.2" stroke-dasharray="2 4" opacity=".8"/>`;
   const asseDestro = () => {
@@ -346,9 +345,9 @@ function valoreGradino(punti, t, buco, mezzo) {
 // etichetta del cursore (riquadro + testo): centrata su x, senza uscire dall'area del grafico
 function piazzaEtichetta(tx, x, L, pw, T) {
   const txt = tx.querySelector('.cur-tx'), bg = tx.querySelector('.cur-bg');
-  const w = txt.getComputedTextLength() + 16, bx = Math.max(L, Math.min(L + pw - w, x - w / 2));
-  bg.setAttribute('x', bx.toFixed(1)); bg.setAttribute('y', T + 3); bg.setAttribute('width', w.toFixed(1));
-  txt.setAttribute('x', (bx + 8).toFixed(1)); txt.setAttribute('y', T + 16);
+  const w = txt.getBBox().width + 18, bx = Math.max(L, Math.min(L + pw - w, x - w / 2));
+  bg.setAttribute('x', bx.toFixed(1)); bg.setAttribute('y', T + 2); bg.setAttribute('width', w.toFixed(1));
+  txt.setAttribute('x', (bx + 9).toFixed(1)); txt.setAttribute('y', T + 17);
 }
 const scritto = (el, attributi) => Object.entries(attributi).forEach(([k, v]) => el.setAttribute(k, v));
 // puntini del cursore sulle linee di un grafico
@@ -361,26 +360,13 @@ function puntiniCursore(svg, g, t, x) {
     scritto(pu, {cx: x.toFixed(1), cy: (T + ph - (v - lo) / (hi - lo) * ph).toFixed(1), visibility: 'visible'});
   });
 }
-// testo dell'etichetta: l'ora e, sulle righe oblique, «nessun dato» con la durata del buco
-function testoCursore(txt, t, vuoto) {
-  const pezzo = (testo, cl) => {
-    const ts = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
-    if (cl) ts.setAttribute('class', cl);
-    ts.textContent = testo; txt.appendChild(ts);
-  };
-  txt.textContent = '';
-  pezzo(dm(t));
-  if (!vuoto) return;
-  const secondi = vuoto[1] - vuoto[0];
-  pezzo(` · nessun dato${secondi >= 120 ? ` · ${durata(Math.round(secondi / 60))}` : ''}`, 'nd');
-}
 function cursoreSvg(svg, t, d) {
   const L = +svg.dataset.l, pw = +svg.dataset.pw, T = +svg.dataset.t0, x = L + (t - d.da) / (d.a - d.da) * pw;
   const linea = svg.querySelector('.cur'), etichetta = svg.querySelector('.cur-t');
-  scritto(linea, {x1: x, x2: x, y1: T + 22, visibility: 'visible'});
+  scritto(linea, {x1: x, x2: x, y1: T + 24, visibility: 'visible'});
   const g = (S.grafici || []).find(gr_ => gr_.id === svg.dataset.id);
   if (g) puntiniCursore(svg, g, t, x);
-  testoCursore(etichetta.querySelector('.cur-tx'), t, ((S.vuoti || {})[svg.dataset.id] || []).find(v => t >= v[0] && t < v[1]));
+  etichettaSvg(etichetta.querySelector('.cur-tx'), [`${giornoMese(t)} ${hhmm(t)}`]);
   etichetta.setAttribute('visibility', 'visible');
   piazzaEtichetta(etichetta, x, L, pw, T);
 }

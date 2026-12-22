@@ -8,9 +8,9 @@
 .grw svg,#g-en svg,#g-bin svg{display:block;max-width:100%}
 .gr text,#eff svg text{fill:var(--mut2);font-size:11.5px;font-family:inherit}
 .gr .cur-t,#eff .cur-t{pointer-events:none}
-.gr .cur-bg,#eff .cur-bg{fill:var(--bg2);stroke:rgba(255,255,255,.16);stroke-width:1}
-.gr .cur-tx,#eff .cur-tx{fill:var(--txt);font-size:11.5px;font-variant-numeric:tabular-nums}
-.gr .cur-tx .nd{fill:var(--mut)}
+.gr .cur-bg,#eff .cur-bg{fill:var(--etichetta);stroke:var(--linea);stroke-width:1}
+.gr .cur-tx,#eff .cur-tx{fill:var(--txt);font-size:12.5px;font-variant-numeric:tabular-nums}
+.gr .cur-tx .q,#eff .cur-tx .q{font-weight:650}
 .bordo-vuoto{stroke:var(--mut2);stroke-opacity:.4;stroke-width:1;stroke-dasharray:3 3}
 .bordo-vuoto.fin{stroke:var(--est);stroke-opacity:1}[data-fin]{cursor:pointer}.fin-scegli #grafici svg[data-id=casa]{cursor:crosshair}
 .gl{stroke:rgba(255,255,255,.06)}.gv{stroke:rgba(255,255,255,.035)}
