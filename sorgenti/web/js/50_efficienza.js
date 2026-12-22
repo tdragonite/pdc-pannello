@@ -347,8 +347,8 @@ function serieFasce(bins, modo, X, Y) {
 }
 // fascia di temperatura e ore di lavoro di ogni modo che ne ha
 function etichettaFascia(bins, da) {
-  const ore = ['casa', 'acs'].flatMap(m => bins[m].filter(x => x.da === da).map(x => [`${num(x.ore, 1)} h`, COLS[m]]));
-  return [da < 0 ? `Fuori da ${da} a ${da + 2} °C` : `Fuori ${da}–${da + 2} °C`, ['lavoro'], ...ore];
+  const ore = ['casa', 'acs'].flatMap(m => bins[m].filter(x => x.da === da).map(x => [`${inOre(x.ore)} h`, COLS[m]]));
+  return [da < 0 ? `Fuori da ${da} a ${da + 2} °C` : `Fuori ${da}–${da + 2} °C`, ...ore];
 }
 function curvaCop(bins, W, tel) {
   const tutti = [...bins.casa, ...bins.acs];

@@ -6,6 +6,7 @@
   ["webhook", "Smarther in tempo reale", "Netatmo avvisa il pannello appena lo Smarther cambia: i valori arrivano in circa un secondo e le letture a vuoto spariscono."]
  ],
  "versioni": [
+  {"v": "0.32.6", "quando": "22 dicembre 2026", "titolo": "Etichetta del COP", "righe": [["m", "COP e temperatura", "Via la parola «lavoro»: restano le ore di ogni modo, senza «,0»."]]},
   {"v": "0.32.5", "quando": "22 dicembre 2026", "titolo": "Etichette più chiare", "righe": [["m", "Etichette dei grafici", "Stesso aspetto ovunque, una riga sola e solo il dato che la legenda non dice: toccando una fetta si vede quella."], ["m", "Modo di funzionamento", "L’etichetta non copre più la legenda."]]},
   {"v": "0.32.4", "quando": "22 dicembre 2026", "titolo": "Ritocco al grafico dell’energia", "righe": [["m", "Grafico dell’energia", "«kWh» ora sta a sinistra della scala."]]},
   {"v": "0.32.3", "quando": "22 dicembre 2026", "titolo": "Grafici e Registro più chiari", "righe": [["m", "Grafici di Efficienza", "La scala arriva sempre sopra il valore più alto e l’asse dell’energia dice che sono kWh."], ["m", "Registro", "Righe più compatte e orario con i secondi."]]},
