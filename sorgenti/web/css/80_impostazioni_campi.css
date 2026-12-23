@@ -93,7 +93,8 @@ button.pericolo{background:#7a1f2b!important;border:1px solid #a8323f!important;
 .fermo-g.due>.tile:first-child{flex-grow:3.2}
 @container (max-width:470px){.fermo-g.due{flex-wrap:wrap}.fermo-g.due>.tile:first-child{flex:1 1 100%}}
 
-.cg .tile{background:color-mix(in srgb,var(--c) 9%,transparent);border-color:color-mix(in srgb,var(--c) 30%,transparent)}
+.cg .tile{background:color-mix(in srgb,var(--c) 9%,transparent);border-color:color-mix(in srgb,var(--c) 30%,transparent);text-align:center}
+.cg .tile small:first-child{color:var(--txt);font-weight:600}
 .come-b{font:inherit;font-size:12.5px;line-height:inherit;font-weight:400;color:var(--acs);background:none;border:0;padding:0;cursor:pointer;white-space:nowrap}
 .come-b::after{--chv:5px;--chw:1.5px;margin-left:4px;vertical-align:0}
 .come-b.on::after{vertical-align:2px}

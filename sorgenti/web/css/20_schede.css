@@ -116,6 +116,9 @@
 .cg h3{margin:0;line-height:1.3;display:flex;align-items:center;gap:7px}
 .cg h3 i{width:8px;height:8px;border-radius:50%;background:var(--c)}
 .cg .tiles{margin-top:0}@container (max-width:400px){.cg .tiles{margin-top:6px}}
+/* Cicli: tre colonne in entrambe le righe, il costo ne occupa due; sugli schermi stretti meno margine nei riquadri */
+#cicli .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}#cicli .c-acs .tile+.tile{grid-column:span 2}
+@container (max-width:340px){#cicli .tile{padding:10px 5px}}
 
 /* ---------- timeline ---------- */
 .tlw{position:relative;margin-top:6px;touch-action:pan-y}
