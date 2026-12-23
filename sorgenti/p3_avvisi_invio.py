@@ -28,7 +28,6 @@ from p3_avvisi import (
     durata_it,
     esc_html,
 )
-from p1_nucleo import _leggi_percorso
 
 
 def telegram_pronto(app):

@@ -18,7 +18,6 @@ from pathlib import Path
 from p1_nucleo import (
     FUNZIONI,
     AQUI,
-    FONTI,
     NOMI,
     PASSWORD_MIN,
     VERSIONE,

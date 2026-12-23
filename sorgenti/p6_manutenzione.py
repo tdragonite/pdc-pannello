@@ -10,7 +10,6 @@ import sqlite3
 import subprocess
 import tarfile
 import tempfile
-import threading
 import time
 from contextlib import closing, suppress
 from pathlib import Path
